@@ -7,6 +7,7 @@ package config
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -15,11 +16,13 @@ import (
 
 // Config holds all application configuration.
 type Config struct {
-	App   App
-	DB    Database
-	Redis Redis
-	Auth  Auth
-	CORS  CORS
+	App        App
+	DB         Database
+	Redis      Redis
+	Auth       Auth
+	CORS       CORS
+	Payment    Payment
+	Algorithms Algorithms
 }
 
 type App struct {
@@ -54,17 +57,29 @@ type Auth struct {
 	RefreshTokenTTL time.Duration
 	OTPExpiry       time.Duration
 	OTPLength       int
+	AllowDevOTP     bool
 }
 
 type CORS struct {
 	AllowedOrigins []string
 }
 
-// DSN returns the PostgreSQL connection string.
+type Payment struct {
+	RazorpayKeyID         string
+	RazorpayKeySecret     string
+	RazorpayWebhookSecret string
+}
+
+type Algorithms struct {
+	URL string
+}
+
+// DSN returns the PostgreSQL connection string with URL-escaped credentials.
 func (d Database) DSN() string {
+	userInfo := url.UserPassword(d.User, d.Password).String()
 	return fmt.Sprintf(
-		"postgres://%s:%s@%s:%s/%s?sslmode=%s",
-		d.User, d.Password, d.Host, d.Port, d.Name, d.SSLMode,
+		"postgres://%s@%s:%s/%s?sslmode=%s",
+		userInfo, d.Host, d.Port, d.Name, d.SSLMode,
 	)
 }
 
@@ -75,14 +90,23 @@ func (r Redis) Addr() string {
 
 // IsProd returns true if running in production.
 func (c *Config) IsProd() bool {
-	return c.App.Env == "production"
+	return strings.EqualFold(c.App.Env, "production")
+}
+
+// IsDev returns true if running in local, development, or test environments.
+func (c *Config) IsDev() bool {
+	envLower := strings.ToLower(strings.TrimSpace(c.App.Env))
+	return envLower == "" || envLower == "local" || envLower == "development" || envLower == "dev" || envLower == "test"
 }
 
 // Load reads configuration from environment variables and validates required values.
 func Load() (*Config, error) {
+	appEnv := env("APP_ENV", "local")
+	isDevDefault := strings.EqualFold(appEnv, "local") || strings.EqualFold(appEnv, "development") || strings.EqualFold(appEnv, "dev") || strings.EqualFold(appEnv, "test")
+
 	cfg := &Config{
 		App: App{
-			Env:             env("APP_ENV", "local"),
+			Env:             appEnv,
 			Port:            env("APP_PORT", "8080"),
 			LogLevel:        env("APP_LOG_LEVEL", "debug"),
 			ShutdownTimeout: duration("APP_SHUTDOWN_TIMEOUT", 30*time.Second),
@@ -110,9 +134,18 @@ func Load() (*Config, error) {
 			RefreshTokenTTL: duration("REFRESH_TOKEN_TTL", 7*24*time.Hour),
 			OTPExpiry:       duration("OTP_EXPIRY", 5*time.Minute),
 			OTPLength:       integer("OTP_LENGTH", 6),
+			AllowDevOTP:     envBool("AUTH_ALLOW_DEV_OTP", isDevDefault),
 		},
 		CORS: CORS{
 			AllowedOrigins: envSlice("CORS_ALLOWED_ORIGINS", []string{"http://localhost:3000"}),
+		},
+		Payment: Payment{
+			RazorpayKeyID:         env("RAZORPAY_KEY_ID", ""),
+			RazorpayKeySecret:     env("RAZORPAY_KEY_SECRET", ""),
+			RazorpayWebhookSecret: env("RAZORPAY_WEBHOOK_SECRET", ""),
+		},
+		Algorithms: Algorithms{
+			URL: env("ALGORITHMS_URL", ""),
 		},
 	}
 
@@ -125,11 +158,27 @@ func Load() (*Config, error) {
 
 // validate checks that critical configuration values are safe.
 func (c *Config) validate() error {
-	if c.IsProd() && c.Auth.JWTSecret == "change-me-in-production" {
-		return fmt.Errorf("JWT_SECRET must be set in production")
-	}
-	if c.IsProd() && c.DB.Password == "nenav_local_dev" {
-		return fmt.Errorf("DB_PASSWORD must be changed in production")
+	if c.IsProd() {
+		if c.Auth.JWTSecret == "change-me-in-production" || len(c.Auth.JWTSecret) < 32 {
+			return fmt.Errorf("JWT_SECRET must be set to at least 32 characters in production")
+		}
+		if c.Auth.AllowDevOTP {
+			return fmt.Errorf("AUTH_ALLOW_DEV_OTP must be false in production")
+		}
+		if c.DB.Password == "nenav_local_dev" || c.DB.Password == "" {
+			return fmt.Errorf("DB_PASSWORD must be changed in production")
+		}
+		if strings.EqualFold(c.DB.SSLMode, "disable") {
+			return fmt.Errorf("DB_SSL_MODE must not be 'disable' in production")
+		}
+		if c.Redis.Host != "" && c.Redis.Password == "" {
+			return fmt.Errorf("REDIS_PASSWORD must be set in production")
+		}
+		for _, origin := range c.CORS.AllowedOrigins {
+			if origin == "*" || strings.Contains(origin, "localhost") {
+				return fmt.Errorf("CORS_ALLOWED_ORIGINS must not allow %q in production", origin)
+			}
+		}
 	}
 	if c.DB.MaxOpenConns < 1 {
 		return fmt.Errorf("DB_MAX_OPEN_CONNS must be >= 1")
@@ -142,6 +191,15 @@ func (c *Config) validate() error {
 }
 
 // --- helpers ---
+
+func envBool(key string, fallback bool) bool {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		if b, err := strconv.ParseBool(v); err == nil {
+			return b
+		}
+	}
+	return fallback
+}
 
 func env(key, fallback string) string {
 	if v := os.Getenv(key); v != "" {

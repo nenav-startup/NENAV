@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
@@ -26,6 +27,11 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 				level = slog.LevelWarn
 			}
 
+			var userID string
+			if uid := r.Context().Value(UserIDKey); uid != nil {
+				userID = fmt.Sprintf("%v", uid)
+			}
+
 			logger.Log(r.Context(), level, "http_request",
 				"method", r.Method,
 				"path", r.URL.Path,
@@ -34,6 +40,7 @@ func Logger(logger *slog.Logger) func(http.Handler) http.Handler {
 				"bytes", ww.bytesWritten,
 				"request_id", GetRequestID(r.Context()),
 				"trace_id", GetTraceID(r.Context()),
+				"user_id", userID,
 				"remote_addr", r.RemoteAddr,
 				"user_agent", r.UserAgent(),
 			)
@@ -70,4 +77,9 @@ func (w *statusWriter) Flush() {
 	if f, ok := w.ResponseWriter.(http.Flusher); ok {
 		f.Flush()
 	}
+}
+
+// Unwrap exposes the underlying ResponseWriter for http.ResponseController.
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
 }

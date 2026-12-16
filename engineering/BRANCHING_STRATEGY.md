@@ -13,6 +13,7 @@ main (protected, always deployable)
 
 ---
 
+
 ## 2. Branch Lifecycle
 1. **Branch Longevity:** Feature branches should ideally live less than 48 hours. Break large epics into smaller, independently testable slices.
 2. **Branch Protection Rules on `main`:**

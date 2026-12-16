@@ -62,14 +62,18 @@ func (h *Health) HandleReady(w http.ResponseWriter, r *http.Request) {
 	checks := make(map[string]string)
 	allOK := true
 
-	if err := h.db.Ping(ctx); err != nil {
+	if h.db == nil {
+		checks["postgres"] = "in_memory"
+	} else if err := h.db.Ping(ctx); err != nil {
 		checks["postgres"] = "unhealthy"
 		allOK = false
 	} else {
 		checks["postgres"] = "healthy"
 	}
 
-	if err := h.cache.Ping(ctx); err != nil {
+	if h.cache == nil {
+		checks["redis"] = "in_memory"
+	} else if err := h.cache.Ping(ctx); err != nil {
 		checks["redis"] = "unhealthy"
 		allOK = false
 	} else {
@@ -90,8 +94,6 @@ func (h *Health) HandleReady(w http.ResponseWriter, r *http.Request) {
 		Checks:    checks,
 	}
 
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(statusCode)
 	response.JSON(w, statusCode, resp)
 }
 

@@ -25,33 +25,7 @@ func TestConsentLedgerImmutabilityAndResolution(t *testing.T) {
 	client := ts.Client()
 
 	// 1. Authenticate demo user
-	otpReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9111223344",
-		"country_code": "+91",
-		"purpose":      "login",
-	})
-	resp, err := client.Post(ts.URL+"/api/v1/auth/otp/send", "application/json", bytes.NewReader(otpReqBody))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("send otp failed: %v", err)
-	}
-
-	verifyReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9111223344",
-		"country_code": "+91",
-		"code":         "123456",
-	})
-	resp, err = client.Post(ts.URL+"/api/v1/auth/otp/verify", "application/json", bytes.NewReader(verifyReqBody))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("verify otp failed: %v", err)
-	}
-
-	var authResp struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	json.NewDecoder(resp.Body).Decode(&authResp)
-	token := authResp.Data.Token
+	token, _ := authenticatePhone(t, ts, client, "9111223344")
 
 	doAuthReq := func(method, path string, body []byte) (*http.Response, error) {
 		var req *http.Request
@@ -76,7 +50,7 @@ func TestConsentLedgerImmutabilityAndResolution(t *testing.T) {
 		"notice_version": "v1.0.0",
 		"metadata":       map[string]any{"source": "prof-mobile-onboarding"},
 	})
-	resp, err = doAuthReq("POST", "/api/v1/privacy/consents", grantAnalytics)
+	resp, err := doAuthReq("POST", "/api/v1/privacy/consents", grantAnalytics)
 	if err != nil || resp.StatusCode != http.StatusCreated {
 		t.Fatalf("grant analytics consent failed: %v, status: %d", err, resp.StatusCode)
 	}
@@ -152,27 +126,7 @@ func TestDataSubjectRightExportAndErasure(t *testing.T) {
 	client := ts.Client()
 
 	// 1. Authenticate user
-	otpReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9777888999",
-		"country_code": "+91",
-		"purpose":      "login",
-	})
-	client.Post(ts.URL+"/api/v1/auth/otp/send", "application/json", bytes.NewReader(otpReqBody))
-
-	verifyReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9777888999",
-		"country_code": "+91",
-		"code":         "123456",
-	})
-	resp, _ := client.Post(ts.URL+"/api/v1/auth/otp/verify", "application/json", bytes.NewReader(verifyReqBody))
-
-	var authResp struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	json.NewDecoder(resp.Body).Decode(&authResp)
-	token := authResp.Data.Token
+	token, _ := authenticatePhone(t, ts, client, "9777888999")
 
 	doAuthReq := func(method, path string, body []byte) (*http.Response, error) {
 		var req *http.Request
@@ -245,35 +199,16 @@ func TestDataSubjectRightExportAndErasure(t *testing.T) {
 }
 
 func TestGrievanceRedressalDPOWorkflow(t *testing.T) {
-	ts := setupTestServer()
+	ts, store := setupTestEnv()
 	defer ts.Close()
 
 	client := ts.Client()
 
-	// 1. Authenticate user
-	otpReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9555666777",
-		"country_code": "+91",
-		"purpose":      "login",
-	})
-	client.Post(ts.URL+"/api/v1/auth/otp/send", "application/json", bytes.NewReader(otpReqBody))
+	// 1. Authenticate user and admin
+	token, _ := authenticatePhone(t, ts, client, "9555666777")
+	adminToken, _ := seedAdminAndLogin(t, ts, store, client, "9555666770")
 
-	verifyReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9555666777",
-		"country_code": "+91",
-		"code":         "123456",
-	})
-	resp, _ := client.Post(ts.URL+"/api/v1/auth/otp/verify", "application/json", bytes.NewReader(verifyReqBody))
-
-	var authResp struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	json.NewDecoder(resp.Body).Decode(&authResp)
-	token := authResp.Data.Token
-
-	doAuthReq := func(method, path string, body []byte) (*http.Response, error) {
+	doAuthReqWith := func(method, path string, body []byte, tok string) (*http.Response, error) {
 		var req *http.Request
 		if body != nil {
 			req, _ = http.NewRequest(method, ts.URL+path, bytes.NewReader(body))
@@ -281,8 +216,11 @@ func TestGrievanceRedressalDPOWorkflow(t *testing.T) {
 		} else {
 			req, _ = http.NewRequest(method, ts.URL+path, nil)
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("Authorization", "Bearer "+tok)
 		return client.Do(req)
+	}
+	doAuthReq := func(method, path string, body []byte) (*http.Response, error) {
+		return doAuthReqWith(method, path, body, token)
 	}
 
 	// 2. File grievance to DPO under DPDP Section 13
@@ -325,12 +263,12 @@ func TestGrievanceRedressalDPOWorkflow(t *testing.T) {
 		t.Errorf("expected 1 grievance in list, got %d", len(listResp.Data))
 	}
 
-	// 4. DPO resolves the grievance via Ops route
+	// 4. DPO resolves the grievance via Ops route (requires admin/support role)
 	resolveReq, _ := json.Marshal(map[string]string{
 		"resolution_notes": "SMS service provider queue purged. Marketing opt-out strictly enforced.",
 		"dpo_name":         "NENAV Chief Privacy Officer",
 	})
-	resp, err = doAuthReq("POST", "/api/v1/ops/privacy/grievances/"+g.ID.String()+"/resolve", resolveReq)
+	resp, err = doAuthReqWith("POST", "/api/v1/ops/privacy/grievances/"+g.ID.String()+"/resolve", resolveReq, adminToken)
 	if err != nil || resp.StatusCode != http.StatusOK {
 		t.Fatalf("resolve grievance failed: %v, status: %d", err, resp.StatusCode)
 	}
@@ -441,27 +379,7 @@ func TestNomineeSection14Lifecycle(t *testing.T) {
 	client := ts.Client()
 
 	// Authenticate user
-	otpReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9849099887",
-		"country_code": "+91",
-		"purpose":      "login",
-	})
-	client.Post(ts.URL+"/api/v1/auth/otp/send", "application/json", bytes.NewReader(otpReqBody))
-
-	verifyReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9849099887",
-		"country_code": "+91",
-		"code":         "123456",
-	})
-	resp, _ := client.Post(ts.URL+"/api/v1/auth/otp/verify", "application/json", bytes.NewReader(verifyReqBody))
-
-	var authResp struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	json.NewDecoder(resp.Body).Decode(&authResp)
-	token := authResp.Data.Token
+	token, _ := authenticatePhone(t, ts, client, "9849099887")
 
 	doAuthReq := func(method, path string, body []byte) (*http.Response, error) {
 		var req *http.Request
@@ -521,33 +439,13 @@ func TestNomineeSection14Lifecycle(t *testing.T) {
 }
 
 func TestDataBreachNotificationSection8(t *testing.T) {
-	ts := setupTestServer()
+	ts, store := setupTestEnv()
 	defer ts.Close()
 
 	client := ts.Client()
 
-	// Authenticate user
-	otpReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9849099887",
-		"country_code": "+91",
-		"purpose":      "login",
-	})
-	client.Post(ts.URL+"/api/v1/auth/otp/send", "application/json", bytes.NewReader(otpReqBody))
-
-	verifyReqBody, _ := json.Marshal(map[string]string{
-		"phone":        "9849099887",
-		"country_code": "+91",
-		"code":         "123456",
-	})
-	resp, _ := client.Post(ts.URL+"/api/v1/auth/otp/verify", "application/json", bytes.NewReader(verifyReqBody))
-
-	var authResp struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	json.NewDecoder(resp.Body).Decode(&authResp)
-	token := authResp.Data.Token
+	// Authenticate admin
+	token, _ := seedAdminAndLogin(t, ts, store, client, "9849099881")
 
 	doAuthReq := func(method, path string, body []byte) (*http.Response, error) {
 		var req *http.Request

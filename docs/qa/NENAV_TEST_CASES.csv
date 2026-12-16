@@ -1,0 +1,20 @@
+Test_ID,Application,Platform,Module,Screen_Page,Component,Test_Scenario,Expected_Result,Actual_Result,Status,Severity,Tested_By,Date
+TC-BE-001,Backend,API,Infra,N/A,/health,GET health probe,HTTP 200 ok,HTTP 200 (9.29ms),PASS,Low,Agent-8,2026-12-02
+TC-BE-002,Backend,API,Infra,N/A,/ready,GET readiness probe,HTTP 200 in-memory/ready,HTTP 200 (0.49ms),PASS,Low,Agent-8,2026-12-02
+TC-BE-003,Backend,API,Metrics,N/A,/metrics,Prometheus scrape,HTTP 200 metrics payload,HTTP 200 (0.43ms),PASS,Low,Agent-11,2026-12-02
+TC-ALGO-001,Algorithms,API,Pricing,N/A,/internal/v1/pricing/estimate,POST valid pricing estimate,HTTP 200 estimated_price_paise,HTTP 200 (120270p 1.10ms),PASS,Medium,Agent-8,2026-12-02
+TC-SEC-001,Backend,API,Auth,N/A,/auth/otp/verify,Verify hardcoded 123456,HTTP 401 rejected,HTTP 401 (0.66ms),PASS,Critical,Agent-10,2026-12-02
+TC-SEC-002,Backend,API,RBAC,N/A,/admin/* & /ops/*,Customer calls admin endpoints,HTTP 403 Forbidden,HTTP 403 across all 6 endpoints,PASS,Critical,Agent-10,2026-12-02
+TC-SEC-003,Backend,API,IDOR,N/A,/bookings/:id & /disputes/:id,Cross-customer access & cancel,HTTP 403 Forbidden,HTTP 403 on all 3 checks,PASS,Critical,Agent-10,2026-12-02
+TC-SEC-004,Backend,API,Payments,N/A,/payments/webhook,Bad X-Razorpay-Signature,HTTP 401 Unauthorized,HTTP 401 (0.47ms),PASS,Critical,Agent-10,2026-12-02
+TC-SEC-005,Backend,API,Privacy,N/A,/profs,Public phone masking check,Phone masked (98*** **352),Phone masked in response,PASS,High,Agent-10,2026-12-02
+TC-FIN-001,Backend,Go-Test,Ledger & Payout,N/A,TestLedgerPayoutFreezeAndAuditLifecycle,Escrow -> complete -> freeze -> release -> T+1 settle -> audit,All assertions pass,go test -race PASS,PASS,Critical,Agent-9,2026-12-02
+TC-WP-001,Backend,API,WorkPass,N/A,/workpasses,Create -> List -> Cancel WorkPass,201/200/200,All 3 calls PASS (<1ms),PASS,Medium,Agent-2,2026-12-02
+TC-PERF-001,Backend,API,Load,N/A,/profs,60 concurrent GETs (c=12),0 errors & low latency,0 errors; P95=6.20ms; 2223.5 RPS,PASS,Medium,Agent-11,2026-12-02
+TC-DB-001,Database,PostgreSQL,Migrations,N/A,000001-000009,Run migrations & SQL integration tests,All migrations apply & queries pass,Blocked: Docker daemon stopped & no psql,BLOCKED,Critical,Agent-9,2026-12-02
+TC-MOB-PRO-001,Professional App,Flutter,All Suites,159 screens,Test suite,flutter analyze & flutter test,0 issues & all tests pass,0 issues; 112/112 passed,PASS,High,Agent-6,2026-12-02
+TC-MOB-USR-001,Customer App,Flutter,Security Slice,Auth/Payment,phase_1_rebuild_slice_test.dart,Run security & payment boundary tests,8/8 pass,8/8 passed,PASS,High,Agent-5,2026-12-02
+TC-MOB-USR-002,Customer App,Flutter,Full Suite,282 files,mvp_gap_verification_test.dart #5,Synchronous deletion expectation,Offline flag flips synchronously,FAIL: awaits real backend API,FAIL,Medium,Agent-5,2026-12-02
+TC-MOB-USR-003,Customer App,Flutter,Goldens,17 screens,test/failures/,Golden visual regression check,0 diff PNGs,68 diff PNGs across 17 goldens,FAIL,Medium,Agent-4,2026-12-02
+TC-WEB-E2E-001,Web Portals,Chrome,4 Vite SPAs,All tabs/modals,Interactive DOM clicks,Click every button/form in Chrome,BLOCKED: DevToolsActivePort unavailable,BLOCKED,High,Agent-3,2026-12-02
+TC-EXT-001,Integrations,External,SMS/Razorpay/FCM,N/A,Live external providers,Send real SMS/OTP/Razorpay/Push,BLOCKED: missing provider credentials,BLOCKED,Critical,Agent-13,2026-12-02

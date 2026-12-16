@@ -1,0 +1,40 @@
+services:
+  algorithms:
+    build:
+      context: ../../services/algorithms
+      dockerfile: Dockerfile
+    restart: always
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    expose:
+      - "8090"
+
+  backend:
+    build:
+      context: ../..
+      dockerfile: backend/Dockerfile
+    restart: always
+    env_file:
+      - .env.production
+    depends_on:
+      - algorithms
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "127.0.0.1:8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    restart: always
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./alerts.yml:/etc/prometheus/alerts.yml:ro
+    ports:
+      - "127.0.0.1:9090:9090"

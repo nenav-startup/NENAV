@@ -12,7 +12,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/nenav/nenav/backend/internal/config"
+	"github.com/nenav/nenav/backend/internal/repository"
 )
+
+// Compile-time assertion that *DB implements repository.Store.
+var _ repository.Store = (*DB)(nil)
 
 // DB wraps the pgx connection pool and provides a health check.
 type DB struct {

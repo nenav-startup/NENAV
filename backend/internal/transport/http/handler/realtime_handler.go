@@ -1,6 +1,7 @@
 package handler
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -9,7 +10,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/nenav/nenav/backend/internal/events"
+	"github.com/nenav/nenav/backend/internal/repository"
 )
 
 type client struct {
@@ -22,10 +25,12 @@ type client struct {
 type RealtimeHandler struct {
 	mu         sync.RWMutex
 	clients    map[*client]bool
+	store      repository.Store
 	logger     *slog.Logger
 	register   chan *client
 	unregister chan *client
 	broadcast  chan channelMessage
+	stop       chan struct{}
 }
 
 type channelMessage struct {
@@ -33,13 +38,15 @@ type channelMessage struct {
 	data    []byte
 }
 
-func NewRealtimeHandler(eventBus *events.Bus, logger *slog.Logger) *RealtimeHandler {
+func NewRealtimeHandler(eventBus *events.Bus, store repository.Store, logger *slog.Logger) *RealtimeHandler {
 	h := &RealtimeHandler{
 		clients:    make(map[*client]bool),
+		store:      store,
 		logger:     logger,
 		register:   make(chan *client),
 		unregister: make(chan *client),
 		broadcast:  make(chan channelMessage, 256),
+		stop:       make(chan struct{}),
 	}
 
 	go h.run()
@@ -52,6 +59,15 @@ func NewRealtimeHandler(eventBus *events.Bus, logger *slog.Logger) *RealtimeHand
 	}
 
 	return h
+}
+
+// Shutdown signals the SSE broadcast loop to terminate cleanly.
+func (h *RealtimeHandler) Shutdown() {
+	select {
+	case <-h.stop:
+	default:
+		close(h.stop)
+	}
 }
 
 func (h *RealtimeHandler) run() {
@@ -103,6 +119,25 @@ func (h *RealtimeHandler) run() {
 				}
 			}
 			h.mu.RUnlock()
+
+		case <-h.stop:
+			h.mu.Lock()
+			for c := range h.clients {
+				delete(h.clients, c)
+				close(c.send)
+			}
+			h.mu.Unlock()
+			return
+		}
+	}
+}
+
+func (h *RealtimeHandler) enqueueBroadcast(msg channelMessage) {
+	select {
+	case h.broadcast <- msg:
+	default:
+		if h.logger != nil {
+			h.logger.Warn("sse_broadcast_buffer_full", "channel", msg.channel)
 		}
 	}
 }
@@ -118,15 +153,15 @@ func (h *RealtimeHandler) HandleDomainEvent(e events.Event) {
 	msg := []byte(formatted)
 
 	// Broadcast to admin stream
-	h.broadcast <- channelMessage{channel: "admin:marketplace", data: msg}
+	h.enqueueBroadcast(channelMessage{channel: "admin:marketplace", data: msg})
 
 	// Route to specific entity channels
 	if e.EntityType == "booking" && e.EntityID != "" {
-		h.broadcast <- channelMessage{channel: "booking:" + e.EntityID, data: msg}
+		h.enqueueBroadcast(channelMessage{channel: "booking:" + e.EntityID, data: msg})
 	}
 	if e.ActorID != "" {
-		h.broadcast <- channelMessage{channel: "customer:" + e.ActorID, data: msg}
-		h.broadcast <- channelMessage{channel: "prof:" + e.ActorID, data: msg}
+		h.enqueueBroadcast(channelMessage{channel: "customer:" + e.ActorID, data: msg})
+		h.enqueueBroadcast(channelMessage{channel: "prof:" + e.ActorID, data: msg})
 	}
 }
 
@@ -138,30 +173,91 @@ func (h *RealtimeHandler) BroadcastManual(channel, eventType string, payload any
 		return
 	}
 	formatted := fmt.Sprintf("event: %s\nid: %s\ndata: %s\n\n", eventType, evt.ID, string(bytes))
-	h.broadcast <- channelMessage{channel: channel, data: []byte(formatted)}
+	h.enqueueBroadcast(channelMessage{channel: channel, data: []byte(formatted)})
+}
+
+func (h *RealtimeHandler) isChannelAllowed(ctx context.Context, r *http.Request, ch string) bool {
+	uid, role, ok := callerContext(r)
+	if !ok {
+		return false
+	}
+	if isAdminOrSupportRole(role) {
+		return true
+	}
+	if ch == "*" || strings.HasPrefix(ch, "admin:") {
+		return false
+	}
+	if strings.HasPrefix(ch, "customer:") {
+		targetID := strings.TrimPrefix(ch, "customer:")
+		return targetID == uid.String()
+	}
+	if strings.HasPrefix(ch, "prof:") {
+		targetID := strings.TrimPrefix(ch, "prof:")
+		if targetID == uid.String() {
+			return true
+		}
+		if h.store != nil {
+			if p, err := h.store.GetPROFByUserID(ctx, uid); err == nil && p.ID.String() == targetID {
+				return true
+			}
+		}
+		return false
+	}
+	if strings.HasPrefix(ch, "booking:") {
+		bookingID, err := uuid.Parse(strings.TrimPrefix(ch, "booking:"))
+		if err != nil || h.store == nil {
+			return false
+		}
+		b, err := h.store.GetBookingByID(ctx, bookingID)
+		if err != nil {
+			return false
+		}
+		access := resolveBookingAccess(ctx, h.store, b, uid, role)
+		return access.isCustomer || access.isAssignedProf
+	}
+	return false
 }
 
 // HandleStream handles SSE streaming requests: GET /api/v1/realtime/stream?channel=...
 func (h *RealtimeHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		http.Error(w, "Streaming unsupported", http.StatusInternalServerError)
+		writeJSONError(w, http.StatusInternalServerError, "Streaming unsupported")
+		return
+	}
+
+	uid, role, ok := callerContext(r)
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 		return
 	}
 
 	channelsParam := r.URL.Query().Get("channel")
 	if channelsParam == "" {
-		channelsParam = "admin:marketplace"
+		if isAdminOrSupportRole(role) {
+			channelsParam = "admin:marketplace"
+		} else {
+			channelsParam = "customer:" + uid.String()
+		}
 	}
 
 	channelsList := strings.Split(channelsParam, ",")
 	channelMap := make(map[string]bool)
 	for _, ch := range channelsList {
 		ch = strings.TrimSpace(ch)
-		if ch != "" {
-			channelMap[ch] = true
+		if ch == "" {
+			continue
 		}
+		if !h.isChannelAllowed(r.Context(), r, ch) {
+			writeJSONError(w, http.StatusForbidden, "forbidden: unauthorized stream channel")
+			return
+		}
+		channelMap[ch] = true
 	}
+
+	// Clear http.Server WriteTimeout on this long-lived SSE connection
+	rc := http.NewResponseController(w)
+	_ = rc.SetWriteDeadline(time.Time{})
 
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
@@ -179,15 +275,26 @@ func (h *RealtimeHandler) HandleStream(w http.ResponseWriter, r *http.Request) {
 		send:     make(chan []byte, 64),
 	}
 
-	h.register <- client
+	select {
+	case h.register <- client:
+	case <-h.stop:
+		return
+	case <-r.Context().Done():
+		return
+	}
 	defer func() {
-		h.unregister <- client
+		select {
+		case h.unregister <- client:
+		case <-h.stop:
+		}
 	}()
 
 	notify := r.Context().Done()
 
 	for {
 		select {
+		case <-h.stop:
+			return
 		case <-notify:
 			return
 		case data, ok := <-client.send:

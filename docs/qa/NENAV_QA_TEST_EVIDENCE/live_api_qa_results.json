@@ -1,0 +1,455 @@
+{
+  "summary": {
+    "total": 36,
+    "passed": 36,
+    "failed": 0
+  },
+  "perf": {
+    "requests": 60,
+    "concurrency": 12,
+    "avg_ms": 3.53,
+    "p50_ms": 3.36,
+    "p90_ms": 5.06,
+    "p95_ms": 6.2,
+    "p99_ms": 6.5,
+    "rps": 2223.5,
+    "errors": 0
+  },
+  "results": [
+    {
+      "test_id": "API-INF-01",
+      "category": "Infra/Health",
+      "endpoint": "http://127.0.0.1:8080/health",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 9.29,
+      "detail": "{'data': {'status': 'ok', 'uptime': '4m3s', 'timestamp': '2026-12-02T08:33:44Z'}}"
+    },
+    {
+      "test_id": "API-INF-02",
+      "category": "Infra/Health",
+      "endpoint": "http://127.0.0.1:8080/live",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.48,
+      "detail": "{'data': {'status': 'alive'}}"
+    },
+    {
+      "test_id": "API-INF-03",
+      "category": "Infra/Health",
+      "endpoint": "http://127.0.0.1:8080/ready",
+      "http_status": 200,
+      "expected": [
+        200,
+        503
+      ],
+      "status": "PASS",
+      "latency_ms": 0.49,
+      "detail": "{'data': {'status': 'ready', 'uptime': '4m3s', 'timestamp': '2026-12-02T08:33:44Z', 'checks': {'postgres': 'in_memory', "
+    },
+    {
+      "test_id": "API-INF-04",
+      "category": "Infra/Health",
+      "endpoint": "http://127.0.0.1:8080/metrics",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.43,
+      "detail": "# HELP nenav_process_uptime_seconds Process uptime in seconds.\n# TYPE nenav_process_uptime_seconds gauge\nnenav_process_u"
+    },
+    {
+      "test_id": "API-INF-05",
+      "category": "Infra/Health",
+      "endpoint": "http://127.0.0.1:8080/api/v1/",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.53,
+      "detail": "{'service': 'nenav-api', 'version': '0.1.0', 'status': 'operational'}"
+    },
+    {
+      "test_id": "ALGO-01",
+      "category": "Infra/Health",
+      "endpoint": "http://127.0.0.1:8001/health",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 1.07,
+      "detail": "{'status': 'ok', 'service': 'nenav-algorithms', 'version': '0.1.0'}"
+    },
+    {
+      "test_id": "ALGO-02",
+      "category": "Infra/Health",
+      "endpoint": "http://127.0.0.1:8001/ready",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.9,
+      "detail": "{'status': 'ok', 'service': 'nenav-algorithms', 'version': '0.1.0'}"
+    },
+    {
+      "test_id": "ALGO-03",
+      "category": "Algorithms",
+      "endpoint": "/internal/v1/pricing/estimate",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 1.1,
+      "detail": "{'estimated_price_paise': 120270, 'surge_multiplier': 1.2, 'distance_fee_paise': 750, 'urgency_fee_paise': 0}"
+    },
+    {
+      "test_id": "SEC-OTP-01",
+      "category": "Security/Auth",
+      "endpoint": "POST /auth/otp/verify (hardcoded 123456)",
+      "http_status": 401,
+      "expected": [
+        400,
+        401
+      ],
+      "status": "PASS",
+      "latency_ms": 0.66,
+      "detail": "Hardcoded OTP rejected"
+    },
+    {
+      "test_id": "SEC-AUTH-01",
+      "category": "Security/Auth",
+      "endpoint": "GET /bookings (unauth)",
+      "http_status": 401,
+      "expected": [
+        401
+      ],
+      "status": "PASS",
+      "latency_ms": 0.44,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-AUTH-02",
+      "category": "Security/RBAC",
+      "endpoint": "GET /admin/metrics (unauth)",
+      "http_status": 401,
+      "expected": [
+        401
+      ],
+      "status": "PASS",
+      "latency_ms": 0.43,
+      "detail": ""
+    },
+    {
+      "test_id": "API-AUTH-01",
+      "category": "Auth",
+      "endpoint": "OTP send+verify cust1",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.97,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-RBAC-01",
+      "category": "Security/RBAC",
+      "endpoint": "GET /api/v1/admin/metrics (customer token)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.9,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-RBAC-02",
+      "category": "Security/RBAC",
+      "endpoint": "GET /api/v1/admin/bookings (customer token)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.66,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-RBAC-03",
+      "category": "Security/RBAC",
+      "endpoint": "GET /api/v1/admin/payouts (customer token)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.5,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-RBAC-04",
+      "category": "Security/RBAC",
+      "endpoint": "GET /api/v1/admin/audit-logs (customer token)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.47,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-RBAC-05",
+      "category": "Security/RBAC",
+      "endpoint": "GET /api/v1/ops/bookings/stuck (customer token)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.56,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-PRIV-01",
+      "category": "Privacy",
+      "endpoint": "GET /profs (phone masked)",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.53,
+      "detail": "sample_phone=98*** **349"
+    },
+    {
+      "test_id": "API-BOOK-01",
+      "category": "Bookings",
+      "endpoint": "POST /bookings/quote",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.51,
+      "detail": ""
+    },
+    {
+      "test_id": "API-BOOK-02",
+      "category": "Bookings",
+      "endpoint": "POST /bookings (UPI)",
+      "http_status": 201,
+      "expected": [
+        201
+      ],
+      "status": "PASS",
+      "latency_ms": 0.55,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-IDOR-01",
+      "category": "Security/IDOR",
+      "endpoint": "GET /bookings/:id (cross-customer)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.47,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-IDOR-02",
+      "category": "Security/IDOR",
+      "endpoint": "POST /bookings/:id/cancel (cross-customer)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.46,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-PAY-01",
+      "category": "Security/Payments",
+      "endpoint": "POST /payments/webhook (bad signature)",
+      "http_status": 401,
+      "expected": [
+        401
+      ],
+      "status": "PASS",
+      "latency_ms": 0.47,
+      "detail": ""
+    },
+    {
+      "test_id": "API-WP-01",
+      "category": "WorkPass",
+      "endpoint": "POST /workpasses (weekly)",
+      "http_status": 201,
+      "expected": [
+        201
+      ],
+      "status": "PASS",
+      "latency_ms": 0.48,
+      "detail": ""
+    },
+    {
+      "test_id": "API-WP-02",
+      "category": "WorkPass",
+      "endpoint": "GET /workpasses",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.43,
+      "detail": ""
+    },
+    {
+      "test_id": "API-WP-03",
+      "category": "WorkPass",
+      "endpoint": "POST /workpasses/:id/cancel",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.44,
+      "detail": ""
+    },
+    {
+      "test_id": "API-PRIV-01",
+      "category": "DPDP Privacy",
+      "endpoint": "POST /privacy/consents",
+      "http_status": 201,
+      "expected": [
+        200,
+        201
+      ],
+      "status": "PASS",
+      "latency_ms": 0.45,
+      "detail": ""
+    },
+    {
+      "test_id": "API-PRIV-02",
+      "category": "DPDP Privacy",
+      "endpoint": "GET /privacy/consents",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.52,
+      "detail": ""
+    },
+    {
+      "test_id": "API-PRIV-03",
+      "category": "DPDP Privacy",
+      "endpoint": "GET /privacy/dsr",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.47,
+      "detail": ""
+    },
+    {
+      "test_id": "API-PRIV-04",
+      "category": "DPDP Privacy",
+      "endpoint": "GET /privacy/grievances",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.43,
+      "detail": ""
+    },
+    {
+      "test_id": "API-DISP-01",
+      "category": "Support",
+      "endpoint": "POST /disputes",
+      "http_status": 201,
+      "expected": [
+        201
+      ],
+      "status": "PASS",
+      "latency_ms": 0.49,
+      "detail": ""
+    },
+    {
+      "test_id": "API-DISP-02",
+      "category": "Support",
+      "endpoint": "GET /disputes",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.49,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-IDOR-03",
+      "category": "Security/IDOR",
+      "endpoint": "GET /disputes/:id (cross-customer)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.46,
+      "detail": ""
+    },
+    {
+      "test_id": "SEC-RBAC-06",
+      "category": "Security/RBAC",
+      "endpoint": "POST /disputes/:id/resolve (customer token)",
+      "http_status": 403,
+      "expected": [
+        403
+      ],
+      "status": "PASS",
+      "latency_ms": 0.47,
+      "detail": ""
+    },
+    {
+      "test_id": "API-BOOK-03",
+      "category": "Bookings",
+      "endpoint": "POST /bookings/:id/cancel (owner)",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 0.47,
+      "detail": ""
+    },
+    {
+      "test_id": "PERF-01",
+      "category": "Performance",
+      "endpoint": "60 concurrent GET /profs",
+      "http_status": 200,
+      "expected": [
+        200
+      ],
+      "status": "PASS",
+      "latency_ms": 6.2,
+      "detail": "avg=3.53ms p50=3.36ms p90=5.06ms p95=6.20ms p99=6.50ms rps=2223.5 errs=0"
+    }
+  ]
+}

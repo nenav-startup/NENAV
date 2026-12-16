@@ -7,6 +7,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/nenav/nenav/backend/internal/domain/booking"
 	"github.com/nenav/nenav/backend/internal/repository"
 	"github.com/nenav/nenav/backend/internal/service"
 	"github.com/nenav/nenav/backend/internal/transport/http/response"
@@ -74,11 +75,17 @@ func (h *SREHandler) HandleForceAssign(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Manually force assign
+	// Manually force assign with fresh cryptographic check-in OTP
+	otp, otpErr := booking.GenerateCheckinOTP()
+	if otpErr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to generate check-in otp")
+		return
+	}
 	b.AssignedProfID = &p.ID
 	b.Status = "assigned"
 	b.UpdatedAt = time.Now()
-	b.CheckinOTP = "0000" // Reset/override OTP
+	b.CheckinOTP = otp
+	b.CheckinAttempts = 0
 
 	if err := h.store.UpdateBooking(r.Context(), b); err != nil {
 		http.Error(w, `{"error":"failed to force assign"}`, http.StatusInternalServerError)

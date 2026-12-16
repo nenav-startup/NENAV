@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.nenav.com/events/domain-events.v1.json",
+  "title": "NENAV Domain Event Envelope v1",
+  "type": "object",
+  "required": ["event_id", "event_type", "actor_id", "entity_type", "entity_id", "occurred_at", "payload"],
+  "properties": {
+    "event_id": { "type": "string", "format": "uuid" },
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "auth.otp_sent",
+        "auth.login_succeeded",
+        "booking.created",
+        "booking.accepted",
+        "booking.en_route",
+        "booking.arrived",
+        "booking.checked_in",
+        "booking.location_updated",
+        "booking.additional_work_requested",
+        "booking.additional_work_approved",
+        "booking.additional_work_declined",
+        "booking.cancelled",
+        "job.completed",
+        "payment.completed",
+        "refund.created",
+        "dispute.opened",
+        "dispute.resolved",
+        "prof.verified",
+        "prof.suspended",
+        "safety.alert_triggered"
+      ]
+    },
+    "actor_id": { "type": "string" },
+    "entity_type": { "type": "string" },
+    "entity_id": { "type": "string" },
+    "occurred_at": { "type": "string", "format": "date-time" },
+    "payload": { "type": "object", "additionalProperties": true }
+  }
+}

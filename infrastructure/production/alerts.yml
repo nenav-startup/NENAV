@@ -1,0 +1,18 @@
+groups:
+  - name: nenav-production-slo
+    rules:
+      - alert: NenavBackendDown
+        expr: up{job="nenav-backend"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NENAV Go backend is down"
+
+      - alert: NenavHigh5xxRate
+        expr: rate(nenav_http_5xx_errors_total[5m]) / clamp_min(rate(nenav_http_requests_total[5m]), 1) > 0.01
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "NENAV 5xx error rate exceeded 1% over 5 minutes"

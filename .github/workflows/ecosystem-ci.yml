@@ -8,9 +8,8 @@ on:
 
 jobs:
   validate-ecosystem:
-    name: Validate Ecosystem & Submodules
+    name: Validate Ecosystem & OpenAPI
     runs-on: ubuntu-latest
-
     steps:
       - name: Checkout NENAV Orchestrator
         uses: actions/checkout@v4
@@ -27,3 +26,76 @@ jobs:
         uses: char0n/swagger-editor-validate@v1
         with:
           definition-file: contracts/openapi/nenav-api.v1.yaml
+
+  backend-go:
+    name: Go Backend Vet, Race Tests & Migration Check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.24'
+          cache-dependency-path: backend/go.sum
+      - name: Run go vet, race tests & migration validation
+        working-directory: backend
+        run: |
+          go vet ./...
+          go test -race ./...
+          go run ./cmd/api -validate-migrations
+
+  algorithms-python:
+    name: Algorithms Service Pytest
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Run pytest
+        working-directory: services/algorithms
+        run: uv run pytest -q
+
+  web-portals:
+    name: Build Web Portals (Admin, Support, Customer Web)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.ECOSYSTEM_CI_PAT || github.token }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Build Admin, Support & Customer Web
+        run: |
+          for dir in \
+            repositories/NENAV-ADMIN/apps/admin-web \
+            repositories/NENAV-SUPPORT/apps/help-center \
+            repositories/NENAV-SUPPORT/apps/support-portal \
+            repositories/NENAV-USER/apps/web/customer-web; do
+            if [ -f "$dir/package.json" ]; then
+              (cd "$dir" && npm ci && npm run build)
+            fi
+          done
+
+  mobile-flutter:
+    name: Flutter Analyze & Tests (Customer & Professional)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          token: ${{ secrets.ECOSYSTEM_CI_PAT || github.token }}
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.47.1'
+      - name: Test Professional App
+        working-directory: repositories/NENAV-PROF/apps/mobile/professional-app
+        run: |
+          flutter pub get
+          flutter analyze lib
+          flutter test
+      - name: Test Customer App Security Slice
+        working-directory: repositories/NENAV-USER/apps/mobile/customer-app
+        run: |
+          flutter pub get
+          flutter analyze lib
+          flutter test test/phase_1_rebuild_slice_test.dart

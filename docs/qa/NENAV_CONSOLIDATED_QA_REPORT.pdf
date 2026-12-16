@@ -1,0 +1,51 @@
+%PDF-1.4
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj
+4 0 obj << /Length 1826 >> stream
+BT
+/F1 11 Tf
+50 750 Td
+15 TL
+(NENAV - CONSOLIDATED END-TO-END QA & PRODUCTION READINESS REPORT) Tj
+T* (Date: 2026-12-02 | Decision: NOT READY FOR RELEASE \(Internal Testing Only\)) Tj
+T* (========================================================================) Tj
+T* (1. EXECUTIVE TEST SUMMARY) Tj
+T* (- Live Go Core \(:8080\) & Python Algorithms \(:8001\): 36 / 36 PASS) Tj
+T* (- Go Core Unit, Race & Migrations \(go test -race\): PASS \(9 migrations\)) Tj
+T* (- Python Algorithms Unit Suite \(pytest\): 5 / 5 PASS) Tj
+T* (- Professional Mobile \(NENAV-PROF\): 112 / 112 PASS \(analyze: 0 issues\)) Tj
+T* (- Customer Mobile \(NENAV-USER\): 248 / 249 PASS, 1 FAIL \(mvp_gap #5\)) Tj
+T* (  * Plus 17 stale golden baselines \(68 diff PNGs in test/failures/\)) Tj
+T* (- Web Portals \(Admin, Support, Help, Customer Web\): 4 Vite builds + HTTP 200) Tj
+T* (  * Interactive Chrome DOM clicks BLOCKED \(DevToolsActivePort missing\)) Tj
+T* () Tj
+T* (2. LIVE PERFORMANCE BENCHMARK \(Go Core :8080 - GET /api/v1/profs\)) Tj
+T* (- Requests: 60 | Concurrency: 12 | Errors: 0) Tj
+T* (- Avg: 3.53 ms | P50: 3.36 ms | P90: 5.06 ms | P95: 6.20 ms | P99: 6.50 ms) Tj
+T* (- Throughput: 2,223.5 RPS \(MemoryStore local mode\)) Tj
+T* () Tj
+T* (3. CRITICAL DEFECTS & BLOCKERS) Tj
+T* (- BUG-001 \(S0 Blocker\): Live Postgres/Redis tests blocked \(Docker stopped\)) Tj
+T* (- BUG-002 \(S0 Blocker\): SMS OTP, Razorpay, FCM/APNs, Signing keys missing) Tj
+T* (- BUG-003 \(S0 High\): NENAV-PROF KYC/earnings UI still uses MockDataStore) Tj
+T* (- BUG-005 \(S1 High\): Live Chrome DevTools DOM testing blocked) Tj
+T* (- BUG-006 / BUG-007 \(S1 Med\): mvp_gap #5 async mismatch + 17 stale goldens) Tj
+T* () Tj
+T* (4. RELEASE GATES \(1-6\): FAIL -> NOT READY FOR PUBLIC LAUNCH) Tj
+T* (Evidence: docs/qa/NENAV_QA_TEST_EVIDENCE/live_api_qa_results.json) Tj
+ET
+endstream endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+xref
+0 6
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000241 00000 n 
+0000002119 00000 n 
+trailer << /Size 6 /Root 1 0 R >>
+startxref
+2189
+%%EOF

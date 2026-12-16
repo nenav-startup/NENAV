@@ -16,6 +16,17 @@ const (
 	KYCRejected KYCStatus = "rejected"
 )
 
+// Trade represents a service discipline and its Hyderabad rate card.
+type Trade struct {
+	ID              uuid.UUID `json:"id"`
+	Code            string    `json:"code"`
+	Name            string    `json:"name"`
+	BaseHourlyRate  int       `json:"base_hourly_rate"`
+	BaseHalfDayRate int       `json:"base_half_day_rate"`
+	BaseFullDayRate int       `json:"base_full_day_rate"`
+	IsActive        bool      `json:"is_active"`
+}
+
 // ProfProfile represents a skilled professional on NENAV.
 type ProfProfile struct {
 	ID                  uuid.UUID `json:"id"`
@@ -29,6 +40,7 @@ type ProfProfile struct {
 	Rating              float64   `json:"rating"`
 	TotalReviews        int       `json:"total_reviews"`
 	TotalJobs           int       `json:"total_jobs"`
+	CompletedJobsCount  int       `json:"completed_jobs_count"`
 	IsAvailable         bool      `json:"is_available"`
 	Latitude            float64   `json:"latitude"`
 	Longitude           float64   `json:"longitude"`

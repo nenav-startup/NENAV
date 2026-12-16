@@ -7,8 +7,10 @@
 package router
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	chimw "github.com/go-chi/chi/v5/middleware"
@@ -16,10 +18,11 @@ import (
 
 	"github.com/nenav/nenav/backend/internal/config"
 	"github.com/nenav/nenav/backend/internal/domain/dispatch"
+	"github.com/nenav/nenav/backend/internal/domain/payment"
 	"github.com/nenav/nenav/backend/internal/events"
 	"github.com/nenav/nenav/backend/internal/platform/cache"
 	redisdispatch "github.com/nenav/nenav/backend/internal/platform/dispatch"
-	mockgateway "github.com/nenav/nenav/backend/internal/platform/payment"
+	platformpay "github.com/nenav/nenav/backend/internal/platform/payment"
 	"github.com/nenav/nenav/backend/internal/repository"
 	"github.com/nenav/nenav/backend/internal/service"
 	"github.com/nenav/nenav/backend/internal/transport/http/handler"
@@ -28,23 +31,28 @@ import (
 
 // Deps holds the dependencies needed to build the router.
 type Deps struct {
-	Config *config.Config
-	Logger *slog.Logger
-	DB     handler.Pinger
-	Cache  handler.Pinger
-	Store  repository.Store
+	Config      *config.Config
+	Logger      *slog.Logger
+	DB          handler.Pinger
+	Cache       handler.Pinger
+	Store       repository.Store
+	ShutdownCtx context.Context
 }
 
 // New creates the HTTP handler with all routes and middleware configured.
 func New(deps Deps) http.Handler {
 	r := chi.NewRouter()
+	metrics := middleware.NewMetricsCollector()
+	apiLimiter := middleware.NewRateLimiter(300, time.Minute)
+	otpLimiter := middleware.NewRateLimiter(30, time.Minute)
 
 	// --- Global middleware (order matters: outermost first) ---
 	r.Use(middleware.RequestID)
+	r.Use(chimw.RealIP)
 	r.Use(middleware.Recovery(deps.Logger))
+	r.Use(metrics.Middleware)
 	r.Use(middleware.Logger(deps.Logger))
 	r.Use(middleware.SecurityHeaders)
-	r.Use(chimw.RealIP)
 	r.Use(chimw.Compress(5))
 	r.Use(middleware.BodySizeLimit(1 << 20)) // 1 MB
 	r.Use(middleware.DPDPMiddleware)
@@ -62,6 +70,7 @@ func New(deps Deps) http.Handler {
 	r.Get("/health", healthHandler.HandleHealth)
 	r.Get("/ready", healthHandler.HandleReady)
 	r.Get("/live", healthHandler.HandleLive)
+	r.Get("/metrics", metrics.HandleMetrics)
 
 	// --- Initialize Services ---
 	store := deps.Store
@@ -70,40 +79,80 @@ func New(deps Deps) http.Handler {
 	}
 
 	eventBus := events.NewBus(deps.Logger)
-	matchingSvc := service.NewMatchingService(store, eventBus)
-	
+	algoURL := ""
+	if deps.Config != nil {
+		algoURL = deps.Config.Algorithms.URL
+	}
+	matchingSvc := service.NewMatchingService(store, eventBus, algoURL)
+
 	// Payment & Dispatch
 	var dispatcher dispatch.Dispatcher
 	if deps.Cache != nil {
-		if r, ok := deps.Cache.(*cache.Redis); ok {
-			dispatcher = redisdispatch.NewRedisDispatcher(r, deps.Logger)
-			// (A real deployment would start the subscriber loop here or in main)
+		if rc, ok := deps.Cache.(*cache.Redis); ok {
+			rd := redisdispatch.NewRedisDispatcher(rc, deps.Logger)
+			dispatcher = rd
+			if deps.ShutdownCtx != nil {
+				rd.StartSubscriber(deps.ShutdownCtx, matchingSvc)
+			}
 		}
 	}
 	if dispatcher == nil {
 		dispatcher = redisdispatch.NewMockDispatcher(matchingSvc)
 	}
 
-	gateway := mockgateway.NewMockRazorpayGateway()
+	var gateway payment.Gateway
+	webhookSecret := ""
+	if deps.Config != nil && deps.Config.Payment.RazorpayKeySecret != "" {
+		gateway = platformpay.NewRazorpayGateway(
+			deps.Config.Payment.RazorpayKeyID,
+			deps.Config.Payment.RazorpayKeySecret,
+			deps.Config.Payment.RazorpayWebhookSecret,
+		)
+		webhookSecret = deps.Config.Payment.RazorpayWebhookSecret
+	} else {
+		gateway = platformpay.NewMockRazorpayGateway()
+		if deps.Config != nil {
+			webhookSecret = deps.Config.Payment.RazorpayWebhookSecret
+		}
+	}
 
-	authSvc := service.NewAuthService(store, eventBus, "")
+	authSvc := service.NewAuthServiceWithTTL(
+		store,
+		eventBus,
+		deps.Config.Auth.JWTSecret,
+		deps.Config.Auth.OTPExpiry,
+		deps.Config.Auth.RefreshTokenTTL,
+	)
 	paymentSvc := service.NewPaymentService(store, dispatcher, gateway, eventBus)
 	bookingSvc := service.NewBookingService(store, dispatcher, paymentSvc, eventBus)
 	supportSvc := service.NewSupportService(store, paymentSvc, eventBus)
 	privacySvc := service.NewPrivacyService(store, eventBus)
 
-	authHandler := handler.NewAuthHandler(authSvc)
+	allowDevOTP := deps.Config != nil && !deps.Config.IsProd() && deps.Config.Auth.AllowDevOTP
+	authHandler := handler.NewAuthHandler(authSvc, privacySvc, allowDevOTP)
 	bookingHandler := handler.NewBookingHandler(bookingSvc)
 	lifecycleHandler := handler.NewJobLifecycleHandler(bookingSvc)
-	paymentHandler := handler.NewPaymentHandler(paymentSvc)
+	paymentHandler := handler.NewPaymentHandler(paymentSvc, webhookSecret)
 	sreHandler := handler.NewSREHandler(store, matchingSvc)
+	adminHandler := handler.NewAdminHandler(store, eventBus)
 	profHandler := handler.NewProfHandler(store)
 	supportHandler := handler.NewSupportHandler(supportSvc)
 	privacyHandler := handler.NewPrivacyHandler(privacySvc)
-	realtimeHandler := handler.NewRealtimeHandler(eventBus, deps.Logger)
+	workpassHandler := handler.NewWorkPassHandler(store)
+	orgHandler := handler.NewOrganisationHandler(store)
+	invHandler := handler.NewInventoryHandler(store)
+	realtimeHandler := handler.NewRealtimeHandler(eventBus, store, deps.Logger)
+	if deps.ShutdownCtx != nil {
+		go func() {
+			<-deps.ShutdownCtx.Done()
+			realtimeHandler.Shutdown()
+		}()
+	}
 
 	// --- API v1 ---
 	r.Route("/api/v1", func(api chi.Router) {
+		api.Use(apiLimiter.Middleware("api"))
+
 		// API root
 		api.Get("/", func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Content-Type", "application/json")
@@ -112,17 +161,21 @@ func New(deps Deps) http.Handler {
 
 		// --- Real-time SSE channel stream (Master Prompt §05, §07, §08, §09, §44) ---
 		// Streaming endpoints are exempt from the standard HTTP request timeout.
-		api.Get("/realtime/stream", realtimeHandler.HandleStream)
+		api.With(middleware.RequireStreamAuth(store)).Get("/realtime/stream", realtimeHandler.HandleStream)
 
 		// Timed routes group for request-response APIs
 		api.Group(func(timed chi.Router) {
 			timed.Use(chimw.Timeout(deps.Config.App.ShutdownTimeout))
 
-			// --- Auth routes ---
+			// --- Auth routes (rate limited) ---
 			timed.Route("/auth", func(r chi.Router) {
+				r.Use(otpLimiter.Middleware("otp"))
 				r.Post("/otp/send", authHandler.HandleSendOTP)
 				r.Post("/otp/verify", authHandler.HandleVerifyOTP)
 			})
+
+			// --- Razorpay signed webhook (no user Bearer auth; HMAC verified) ---
+			timed.Post("/payments/webhook", paymentHandler.HandleRazorpayWebhook)
 
 			// --- Professional routes ---
 			timed.Route("/profs", func(r chi.Router) {
@@ -134,9 +187,45 @@ func New(deps Deps) http.Handler {
 			timed.Group(func(protected chi.Router) {
 				protected.Use(middleware.RequireAuth(store))
 
+				// --- Authenticated Auth routes ---
+				protected.Post("/auth/account/delete", authHandler.HandleDeleteAccount)
+
+				// --- Authenticated Professional routes ---
+				protected.Route("/profs/me", func(r chi.Router) {
+					r.Get("/", profHandler.HandleGetMyPROF)
+					r.Put("/availability", profHandler.HandleUpdateAvailability)
+					r.Get("/payouts", profHandler.HandleListMyPayouts)
+				})
+
+				// --- WorkPass Subscription routes ---
+				protected.Route("/workpasses", func(r chi.Router) {
+					r.Post("/", workpassHandler.HandleCreateWorkPass)
+					r.Get("/", workpassHandler.HandleListWorkPasses)
+					r.Post("/{id}/cancel", workpassHandler.HandleCancelWorkPass)
+				})
+
+				// --- Multi-Tenant Organisations & Scoped RBAC routes ---
+				protected.Route("/organisations", func(r chi.Router) {
+					r.Post("/", orgHandler.HandleCreateOrganisation)
+					r.Get("/", orgHandler.HandleListOrganisations)
+					r.Get("/{orgId}", orgHandler.HandleGetOrganisation)
+					r.Post("/{orgId}/branches", orgHandler.HandleCreateBranch)
+					r.Get("/{orgId}/branches", orgHandler.HandleListBranches)
+					r.Post("/{orgId}/members", orgHandler.HandleAddMember)
+					r.Get("/{orgId}/members", orgHandler.HandleListMembers)
+				})
+
+				// --- Inventory Ownership & Movement routes ---
+				protected.Route("/inventory", func(r chi.Router) {
+					r.Post("/items", invHandler.HandleCreateItem)
+					r.Get("/items", invHandler.HandleListItems)
+					r.Post("/items/{id}/movements", invHandler.HandleRecordMovement)
+				})
+
 			// --- Booking & Job routes ---
 			protected.Route("/bookings", func(r chi.Router) {
 				r.Post("/quote", bookingHandler.HandleQuote)
+				r.Get("/available", bookingHandler.HandleListAvailableBookings)
 				r.Post("/", bookingHandler.HandleCreateBooking)
 				r.Get("/", bookingHandler.HandleListBookings)
 				r.Get("/{id}", bookingHandler.HandleGetBooking)
@@ -164,7 +253,8 @@ func New(deps Deps) http.Handler {
 			protected.Route("/disputes", func(r chi.Router) {
 				r.Post("/", supportHandler.HandleCreateDispute)
 				r.Get("/", supportHandler.HandleListDisputes)
-				r.Post("/{id}/resolve", supportHandler.HandleResolveDispute)
+				r.Get("/{id}", supportHandler.HandleGetDispute)
+				r.With(middleware.RequireAdmin(store)).Post("/{id}/resolve", supportHandler.HandleResolveDispute)
 			})
 
 			// --- DPDP Privacy & Statutory Rights routes ---
@@ -179,6 +269,17 @@ func New(deps Deps) http.Handler {
 				r.Post("/nominee", privacyHandler.HandleSetNominee)
 				r.Get("/nominee", privacyHandler.HandleGetNominee)
 				r.Delete("/nominee", privacyHandler.HandleRevokeNominee)
+			})
+
+			// --- Admin routes ---
+			protected.Route("/admin", func(r chi.Router) {
+				r.Use(middleware.RequireAdmin(store))
+				r.Get("/metrics", adminHandler.HandleGetMetrics)
+				r.Get("/bookings", adminHandler.HandleListBookings)
+				r.Get("/payouts", adminHandler.HandleListPayouts)
+				r.Post("/payouts/run-settlement", adminHandler.HandleRunPayoutSettlement)
+				r.Get("/audit-logs", adminHandler.HandleListAuditLogs)
+				r.Post("/profs/{id}/kyc", adminHandler.HandleReviewProfKYC)
 			})
 
 			// --- SRE / Admin Ops routes ---

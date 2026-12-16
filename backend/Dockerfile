@@ -6,7 +6,9 @@
 # ==========================================
 
 # --- Build stage ---
-FROM golang:1.24-alpine AS builder
+FROM --platform=$BUILDPLATFORM golang:1.24-alpine AS builder
+ARG TARGETOS=linux
+ARG TARGETARCH=arm64
 
 RUN apk add --no-cache git ca-certificates tzdata
 
@@ -19,8 +21,8 @@ RUN go mod download
 # Copy source
 COPY backend/ .
 
-# Build static binary for ARM64
-RUN CGO_ENABLED=0 GOOS=linux go build \
+# Build static binary for target architecture (default ARM64)
+RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build \
     -ldflags="-s -w" \
     -o /build/nenav-api \
     ./cmd/api

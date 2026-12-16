@@ -1,0 +1,19 @@
+Element_ID,Application,Platform,Screen_Page,Element,Action,Expected_Result,Actual_Result,Status,Defect_ID
+CUS-AUTH-001,Customer App,iOS/Flutter,PhoneAuthScreen,Continue Button,Tap with 10-digit phone,Calls /auth/otp/send and routes to OTP,Verified in widget & repository test,PASS,
+CUS-AUTH-002,Customer App,iOS/Flutter,OtpVerificationScreen,Verify & Continue,Tap with invalid/fallback OTP,Rejects without local 123456 bypass,Verified in phase_1_rebuild_slice_test,PASS,
+CUS-CHK-001,Customer App,iOS/Flutter,CheckoutSummaryScreen,Screen Empty Guard,Open without activeBooking,Displays 'No active booking selected' & Back to Home,Code fixed & flutter analyze clean; live tap via UI test,PARTIAL,
+CUS-CHK-002,Customer App,iOS/Flutter,PaymentProcessingScreen,Simulated Pay Button,Open in non-demo mode,Blocks fake success & shows Payments Not Configured,Verified in phase_1_rebuild_slice_test (#3/#4),PASS,
+CUS-ACC-001,Customer App,iOS/Flutter,AccountScreen,Delete Account Button,Tap & confirm deletion,Awaits /auth/account/delete before clearing session,Async API wired; offline unit test mvp_gap #5 fails,FAIL,BUG-006
+PRO-AUTH-001,Professional App,iOS/Flutter,OtpVerificationScreen,Verify & Proceed,Submit 6-digit OTP,Calls /auth/otp/verify and stores JWT securely,Verified in auth_security_alignment_test & flow suite,PASS,
+PRO-JOB-001,Professional App,iOS/Flutter,HomeScreen,Go Online / Offline Toggle,Tap availability pill,Calls PUT /profs/me/availability and reverts on error,JobRepository wired; widget smoke passes,PARTIAL,BUG-003
+PRO-ARR-001,Professional App,iOS/Flutter,ArrivalCheckinScreen,Verify & Start Job,Enter 4-digit OTP,Calls POST /bookings/:id/checkin without '1234' bypass,Wired to JobRepository & flutter analyze clean,PARTIAL,
+PRO-KYC-001,Professional App,iOS/Flutter,CaptureIdScreen,Shutter & Submit Dossier,Capture & submit KYC,Uploads real document photos to backend,Uses MockDataStore assets locally,FAIL,BUG-003
+PRO-EARN-001,Professional App,iOS/Flutter,WithdrawBottomSheet,Confirm Transfer,Request payout withdrawal,Triggers real payout API,Backend /profs/me/payouts exists; UI sheet uses mock store,PARTIAL,BUG-003
+ADM-AUTH-001,Admin Web,Web/React,Admin Ops Sign-In Modal,Send & Verify OTP,Sign in as admin,Stores admin JWT & loads KPIs,Server serves HTTP 200; live DOM click blocked (no Chrome DevTools),BLOCKED,BUG-005
+ADM-BOOK-001,Admin Web,Web/React,All Bookings Tab,Tab Switch,Click All Bookings,Fetches GET /admin/bookings & renders table,Vite build passes; live DOM click blocked,BLOCKED,BUG-005
+ADM-DISP-001,Admin Web,Web/React,Disputes Tab,Partial Split + Supervisor ID,Resolve refund > ₹5000,Enforces second_approver_id and calls POST /disputes/:id/resolve,Backend e2e PASS; UI build PASS; DOM click blocked,BLOCKED,BUG-005
+ADM-PAY-001,Admin Web,Web/React,T+1 Payouts Tab,Run T+1 Settlement Sweep,Click button,Calls POST /admin/payouts/run-settlement,Backend e2e PASS; UI build PASS; DOM click blocked,BLOCKED,BUG-005
+SUP-INT-001,Support Portal,Web/React,Intake Tab,Submit Dispute,Submit booking UUID & reason,Calls POST /disputes,Backend API PASS; UI build PASS; DOM click blocked,BLOCKED,BUG-005
+SUP-QUE-001,Support Portal,Web/React,My Disputes Queue Tab,Click Dispute Row,Inspect dispute,Loads GET /disputes & opens Status detail view,Backend API PASS; UI build PASS; DOM click blocked,BLOCKED,BUG-005
+HLP-SRC-001,Help Center,Web/React,Article List,Search & Category Tabs,Filter articles,Filters 12 local markdown articles,UI build PASS; DOM click blocked,BLOCKED,BUG-005
+CWEB-BOOK-001,Customer Web,Web/React,BookingFlowModal,Confirm & Book,Create booking,Hydrates /profs & calls /bookings when authenticated,UI build PASS; DOM click blocked,BLOCKED,BUG-005

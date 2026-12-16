@@ -12,7 +12,7 @@ import (
 )
 
 func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
-	ts := setupTestServer()
+	ts, store := setupTestEnv()
 	defer ts.Close()
 
 	client := ts.Client()
@@ -33,32 +33,30 @@ func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
 		return client.Do(req)
 	}
 
-	// 1. Authenticate Customer
-	otpReq, _ := json.Marshal(map[string]string{
-		"phone":        "9849099887",
-		"country_code": "+91",
-		"purpose":      "login",
-	})
-	client.Post(ts.URL+"/api/v1/auth/otp/send", "application/json", bytes.NewReader(otpReq))
-	verifyReq, _ := json.Marshal(map[string]string{
-		"phone":        "9849099887",
-		"country_code": "+91",
-		"code":         "123456",
-	})
-	resp, err := client.Post(ts.URL+"/api/v1/auth/otp/verify", "application/json", bytes.NewReader(verifyReq))
-	if err != nil || resp.StatusCode != http.StatusOK {
-		t.Fatalf("auth failed: %v", err)
-	}
-	var authData struct {
-		Data struct {
-			Token string `json:"token"`
-		} `json:"data"`
-	}
-	json.NewDecoder(resp.Body).Decode(&authData)
-	customerToken := authData.Data.Token
+	// 1. Authenticate Customer & Admin
+	customerToken, _ := authenticatePhone(t, ts, client, "9849099887")
+	adminToken, _ := seedAdminAndLogin(t, ts, store, client, "9849099880")
 
-	// 2. Connect to SSE Stream in background
-	sseReq, err := http.NewRequest("GET", ts.URL+"/api/v1/realtime/stream?channel=admin:marketplace", nil)
+	// 2. Unauthenticated SSE Stream must return 401
+	unauthResp, err := client.Get(ts.URL + "/api/v1/realtime/stream?channel=admin:marketplace")
+	if err != nil {
+		t.Fatalf("unauthenticated SSE request failed: %v", err)
+	}
+	unauthResp.Body.Close()
+	if unauthResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for unauthenticated SSE stream, got %d", unauthResp.StatusCode)
+	}
+
+	// 2a. Non-admin customer must get 403 on admin:marketplace SSE channel
+	custSSEReq, _ := http.NewRequest("GET", ts.URL+"/api/v1/realtime/stream?channel=admin:marketplace&token="+customerToken, nil)
+	custSSEResp, err := client.Do(custSSEReq)
+	if err != nil || custSSEResp.StatusCode != http.StatusForbidden {
+		t.Fatalf("expected 403 for customer subscribing to admin:marketplace, got err=%v resp=%v", err, custSSEResp)
+	}
+	custSSEResp.Body.Close()
+
+	// 2b. Connect admin to SSE Stream with ?token= query param (EventSource browser flow)
+	sseReq, err := http.NewRequest("GET", ts.URL+"/api/v1/realtime/stream?channel=admin:marketplace&token="+adminToken, nil)
 	if err != nil {
 		t.Fatalf("failed to create SSE request: %v", err)
 	}
@@ -78,8 +76,9 @@ func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
 	}
 
 	// 3. Create a Cash Booking (automatically enters 'searching' status)
+	tradeID := uuid.New()
 	createReq, _ := json.Marshal(map[string]any{
-		"trade_id":        uuid.New().String(),
+		"trade_id":        tradeID.String(),
 		"trade_name":      "AC Service & Repair",
 		"duration_type":   "hourly",
 		"scheduled_date":  "2026-09-15",
@@ -101,8 +100,9 @@ func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
 	}
 	var newBooking struct {
 		Data struct {
-			ID     string `json:"id"`
-			Status string `json:"status"`
+			ID         string `json:"id"`
+			Status     string `json:"status"`
+			CheckinOTP string `json:"checkin_otp"`
 		} `json:"data"`
 	}
 	json.NewDecoder(bResp.Body).Decode(&newBooking)
@@ -111,17 +111,17 @@ func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
 	// 4. Test Race Condition Protection (Master Prompt §12):
 	// Professional A claims job -> succeeds.
 	// Professional B claims same job -> receives 409 Conflict.
-	profA := uuid.New()
-	profB := uuid.New()
+	profAToken, _, profA := seedProfAndLogin(t, ts, store, client, "9849011001", tradeID)
+	profBToken, _, profB := seedProfAndLogin(t, ts, store, client, "9849011002", tradeID)
 
 	claimABody, _ := json.Marshal(map[string]string{"prof_id": profA.String()})
-	claimRespA, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/claim", claimABody, customerToken)
+	claimRespA, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/claim", claimABody, profAToken)
 	if err != nil || claimRespA.StatusCode != http.StatusOK {
 		t.Fatalf("prof A claim should succeed: %v, status: %d", err, claimRespA.StatusCode)
 	}
 
 	claimBBody, _ := json.Marshal(map[string]string{"prof_id": profB.String()})
-	claimRespB, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/claim", claimBBody, customerToken)
+	claimRespB, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/claim", claimBBody, profBToken)
 	if err != nil {
 		t.Fatalf("prof B claim request error: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
 	}
 
 	// 5. Professional transitions to En Route
-	enRouteResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/en-route", nil, customerToken)
+	enRouteResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/en-route", nil, profAToken)
 	if err != nil || enRouteResp.StatusCode != http.StatusOK {
 		t.Fatalf("en-route failed: %v", err)
 	}
@@ -140,20 +140,20 @@ func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
 		"lat": 17.4435,
 		"lng": 78.3842,
 	})
-	locResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/location", locBody, customerToken)
+	locResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/location", locBody, profAToken)
 	if err != nil || locResp.StatusCode != http.StatusOK {
 		t.Fatalf("location update failed: %v", err)
 	}
 
 	// 7. Professional Arrives
-	arrivedResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/arrived", nil, customerToken)
+	arrivedResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/arrived", nil, profAToken)
 	if err != nil || arrivedResp.StatusCode != http.StatusOK {
 		t.Fatalf("arrived transition failed: %v", err)
 	}
 
-	// 8. Mutual Check-in using 4-digit code (4829)
-	checkinBody, _ := json.Marshal(map[string]string{"otp": "4829"})
-	checkinResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/checkin", checkinBody, customerToken)
+	// 8. Mutual Check-in using generated 4-digit code
+	checkinBody, _ := json.Marshal(map[string]string{"otp": newBooking.Data.CheckinOTP})
+	checkinResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/checkin", checkinBody, profAToken)
 	if err != nil || checkinResp.StatusCode != http.StatusOK {
 		t.Fatalf("checkin failed: %v", err)
 	}
@@ -165,7 +165,7 @@ func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
 		"material_cost": 50,
 		"description":   "Capacitor replacement and copper brazing",
 	})
-	awResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/additional-work", addWorkBody, customerToken)
+	awResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/additional-work", addWorkBody, profAToken)
 	if err != nil || awResp.StatusCode != http.StatusOK {
 		t.Fatalf("additional work request failed: %v", err)
 	}
@@ -202,7 +202,7 @@ func TestRealtimeLifecycleAndRaceConditions(t *testing.T) {
 	}
 
 	// 11. Complete Service
-	compResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/complete", nil, customerToken)
+	compResp, err := doAuthReq("POST", "/api/v1/bookings/"+bookingID+"/complete", nil, profAToken)
 	if err != nil || compResp.StatusCode != http.StatusOK {
 		t.Fatalf("job completion failed: %v", err)
 	}

@@ -2,19 +2,26 @@ package handler
 
 import (
 	"encoding/json"
+	"io"
 	"net/http"
 
 	"github.com/google/uuid"
+	platformpay "github.com/nenav/nenav/backend/internal/platform/payment"
 	"github.com/nenav/nenav/backend/internal/service"
 	"github.com/nenav/nenav/backend/internal/transport/http/response"
 )
 
 type PaymentHandler struct {
 	paymentService *service.PaymentService
+	webhookSecret  string
 }
 
-func NewPaymentHandler(p *service.PaymentService) *PaymentHandler {
-	return &PaymentHandler{paymentService: p}
+func NewPaymentHandler(p *service.PaymentService, webhookSecret ...string) *PaymentHandler {
+	secret := ""
+	if len(webhookSecret) > 0 {
+		secret = webhookSecret[0]
+	}
+	return &PaymentHandler{paymentService: p, webhookSecret: secret}
 }
 
 type OnlineConfirmRequest struct {
@@ -24,21 +31,38 @@ type OnlineConfirmRequest struct {
 }
 
 func (h *PaymentHandler) HandleOnlineConfirm(w http.ResponseWriter, r *http.Request) {
+	uid, role, ok := callerContext(r)
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
 	var req OnlineConfirmRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid request payload"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
 
 	bID, err := uuid.Parse(req.BookingID)
 	if err != nil {
-		http.Error(w, `{"error":"invalid booking id"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid booking id")
+		return
+	}
+
+	b, err := h.paymentService.Store().GetBookingByID(r.Context(), bID)
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "booking not found")
+		return
+	}
+	access := resolveBookingAccess(r.Context(), h.paymentService.Store(), b, uid, role)
+	if !access.isCustomer && !access.isAdmin {
+		writeJSONError(w, http.StatusForbidden, "forbidden: only booking owner can confirm payment")
 		return
 	}
 
 	p, err := h.paymentService.ConfirmOnlinePayment(r.Context(), bID, req.GatewayPaymentID, req.Signature)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -50,25 +74,49 @@ func (h *PaymentHandler) HandleOnlineConfirm(w http.ResponseWriter, r *http.Requ
 
 type CashConfirmRequest struct {
 	BookingID  string `json:"booking_id"`
-	IsCustomer bool   `json:"is_customer"` // true if customer, false if worker
+	IsCustomer bool   `json:"is_customer"` // derived from caller identity unless admin
 }
 
 func (h *PaymentHandler) HandleCashConfirm(w http.ResponseWriter, r *http.Request) {
+	uid, role, ok := callerContext(r)
+	if !ok {
+		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
+		return
+	}
+
 	var req CashConfirmRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, `{"error":"invalid request payload"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid request payload")
 		return
 	}
 
 	bID, err := uuid.Parse(req.BookingID)
 	if err != nil {
-		http.Error(w, `{"error":"invalid booking id"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusBadRequest, "invalid booking id")
 		return
 	}
 
-	p, bothConfirmed, err := h.paymentService.ConfirmCashPayment(r.Context(), bID, req.IsCustomer)
+	b, err := h.paymentService.Store().GetBookingByID(r.Context(), bID)
 	if err != nil {
-		http.Error(w, `{"error":"`+err.Error()+`"}`, http.StatusBadRequest)
+		writeJSONError(w, http.StatusNotFound, "booking not found")
+		return
+	}
+	access := resolveBookingAccess(r.Context(), h.paymentService.Store(), b, uid, role)
+	if !access.isCustomer && !access.isAssignedProf && !access.isAdmin {
+		writeJSONError(w, http.StatusForbidden, "forbidden: not a booking participant")
+		return
+	}
+
+	isCustomer := access.isCustomer
+	if access.isAdmin && !access.isCustomer && !access.isAssignedProf {
+		isCustomer = req.IsCustomer
+	} else if access.isAssignedProf && !access.isCustomer {
+		isCustomer = false
+	}
+
+	p, bothConfirmed, err := h.paymentService.ConfirmCashPayment(r.Context(), bID, isCustomer)
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -82,4 +130,46 @@ func (h *PaymentHandler) HandleCashConfirm(w http.ResponseWriter, r *http.Reques
 		"both_confirmed": bothConfirmed,
 		"payment":        p,
 	})
+}
+
+// HandleRazorpayWebhook verifies X-Razorpay-Signature and processes payment.captured events idempotently.
+func (h *PaymentHandler) HandleRazorpayWebhook(w http.ResponseWriter, r *http.Request) {
+	rawBody, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		writeJSONError(w, http.StatusBadRequest, "failed to read webhook body")
+		return
+	}
+
+	sig := r.Header.Get("X-Razorpay-Signature")
+	if err := platformpay.VerifyWebhookSignature(rawBody, sig, h.webhookSecret); err != nil {
+		writeJSONError(w, http.StatusUnauthorized, "invalid webhook signature")
+		return
+	}
+
+	var evt struct {
+		Event   string `json:"event"`
+		Payload struct {
+			Payment struct {
+				Entity struct {
+					ID      string            `json:"id"`
+					OrderID string            `json:"order_id"`
+					Notes   map[string]string `json:"notes"`
+				} `json:"entity"`
+			} `json:"payment"`
+		} `json:"payload"`
+	}
+	if err := json.Unmarshal(rawBody, &evt); err != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid webhook json")
+		return
+	}
+
+	if evt.Event == "payment.captured" {
+		if bIDStr := evt.Payload.Payment.Entity.Notes["booking_id"]; bIDStr != "" {
+			if bID, parseErr := uuid.Parse(bIDStr); parseErr == nil {
+				_, _ = h.paymentService.ConfirmOnlinePayment(r.Context(), bID, evt.Payload.Payment.Entity.ID, "")
+			}
+		}
+	}
+
+	response.JSON(w, http.StatusOK, map[string]string{"status": "received"})
 }

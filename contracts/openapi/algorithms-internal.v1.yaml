@@ -1,0 +1,257 @@
+openapi: 3.1.0
+info:
+  title: NENAV Algorithms Internal API
+  description: >
+    Internal-only FastAPI service contract for worker-job matching/ranking and
+    dynamic pricing estimation, called by the Go + Chi core backend (ADR 0004).
+  version: 1.0.0
+servers:
+  - url: http://localhost:8090
+    description: Local Development (Algorithms Service)
+  - url: http://algorithms:8090
+    description: Internal Docker/Compose Network
+
+paths:
+  /health:
+    get:
+      summary: Liveness check
+      operationId: getHealth
+      responses:
+        '200':
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /ready:
+    get:
+      summary: Readiness check
+      operationId: getReady
+      responses:
+        '200':
+          description: Service is ready to accept internal traffic
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+
+  /internal/v1/matching/rank:
+    post:
+      summary: Filter and rank candidate professionals for a booking
+      operationId: rankCandidates
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RankRequest'
+      responses:
+        '200':
+          description: Ranked list of eligible candidates
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RankResponse'
+
+  /internal/v1/pricing/estimate:
+    post:
+      summary: Estimate dynamic booking price in paise
+      operationId: estimatePrice
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PricingEstimateRequest'
+      responses:
+        '200':
+          description: Estimated booking price with multiplier breakdown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PricingEstimateResponse'
+
+components:
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status, service, version]
+      properties:
+        status:
+          type: string
+          example: ok
+        service:
+          type: string
+          example: nenav-algorithms
+        version:
+          type: string
+          example: 0.1.0
+
+    CandidateProf:
+      type: object
+      required:
+        - id
+        - trade_id
+        - kyc_status
+        - experience_years
+        - rating
+        - total_reviews
+        - total_jobs
+        - is_available
+        - latitude
+        - longitude
+      properties:
+        id:
+          type: string
+          format: uuid
+        trade_id:
+          type: string
+          format: uuid
+        kyc_status:
+          type: string
+          enum: [pending, verified, rejected]
+        experience_years:
+          type: integer
+          minimum: 0
+        rating:
+          type: number
+          format: double
+          minimum: 0
+          maximum: 5
+        total_reviews:
+          type: integer
+          minimum: 0
+        total_jobs:
+          type: integer
+          minimum: 0
+        is_available:
+          type: boolean
+        latitude:
+          type: number
+          format: double
+        longitude:
+          type: number
+          format: double
+        badge_police_verified:
+          type: boolean
+          default: false
+        badge_skill_certified:
+          type: boolean
+          default: false
+        badge_nenav_pro:
+          type: boolean
+          default: false
+
+    RankRequest:
+      type: object
+      required: [booking_id, trade_id, customer_lat, customer_lon, candidates]
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+        trade_id:
+          type: string
+          format: uuid
+        customer_lat:
+          type: number
+          format: double
+        customer_lon:
+          type: number
+          format: double
+        max_radius_km:
+          type: number
+          format: double
+          default: 15.0
+        candidates:
+          type: array
+          items:
+            $ref: '#/components/schemas/CandidateProf'
+
+    ScoreBreakdown:
+      type: object
+      required: [rating_score, distance_penalty, experience_bonus, badge_bonus]
+      properties:
+        rating_score:
+          type: number
+          format: double
+        distance_penalty:
+          type: number
+          format: double
+        experience_bonus:
+          type: number
+          format: double
+        badge_bonus:
+          type: number
+          format: double
+
+    RankedCandidate:
+      type: object
+      required: [prof_id, distance_km, score, breakdown]
+      properties:
+        prof_id:
+          type: string
+          format: uuid
+        distance_km:
+          type: number
+          format: double
+        score:
+          type: number
+          format: double
+        breakdown:
+          $ref: '#/components/schemas/ScoreBreakdown'
+
+    RankResponse:
+      type: object
+      required: [booking_id, algorithm_version, ranked]
+      properties:
+        booking_id:
+          type: string
+          format: uuid
+        algorithm_version:
+          type: string
+          example: v1-deterministic-weighted
+        ranked:
+          type: array
+          items:
+            $ref: '#/components/schemas/RankedCandidate'
+
+    PricingEstimateRequest:
+      type: object
+      required: [trade_id, base_price_paise]
+      properties:
+        trade_id:
+          type: string
+          format: uuid
+        base_price_paise:
+          type: integer
+          minimum: 0
+        distance_km:
+          type: number
+          format: double
+          minimum: 0
+          default: 0.0
+        demand_factor:
+          type: number
+          format: double
+          minimum: 0.5
+          maximum: 3.0
+          default: 1.0
+        urgency:
+          type: string
+          enum: [standard, urgent]
+          default: standard
+
+    PricingEstimateResponse:
+      type: object
+      required: [estimated_price_paise, surge_multiplier, distance_fee_paise, urgency_fee_paise]
+      properties:
+        estimated_price_paise:
+          type: integer
+        surge_multiplier:
+          type: number
+          format: double
+        distance_fee_paise:
+          type: integer
+        urgency_fee_paise:
+          type: integer

@@ -2,20 +2,24 @@ package service
 
 import (
 	"context"
+	"crypto/subtle"
 	"errors"
 	"fmt"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/nenav/nenav/backend/internal/domain/identity"
+	"github.com/nenav/nenav/backend/internal/domain/privacy"
 	"github.com/nenav/nenav/backend/internal/events"
 	"github.com/nenav/nenav/backend/internal/repository"
 )
 
 type AuthService struct {
-	store     repository.Store
-	publisher events.Publisher
-	salt      string
+	store      repository.Store
+	publisher  events.Publisher
+	salt       string
+	otpExpiry  time.Duration
+	sessionTTL time.Duration
 }
 
 func NewAuthService(store repository.Store, publisher events.Publisher, salt string) *AuthService {
@@ -23,13 +27,27 @@ func NewAuthService(store repository.Store, publisher events.Publisher, salt str
 		salt = "nenav-otp-secret-salt-hyderabad"
 	}
 	return &AuthService{
-		store:     store,
-		publisher: publisher,
-		salt:      salt,
+		store:      store,
+		publisher:  publisher,
+		salt:       salt,
+		otpExpiry:  10 * time.Minute,
+		sessionTTL: 7 * 24 * time.Hour,
 	}
 }
 
-// SendOTP generates and records a 6-digit challenge.
+// NewAuthServiceWithTTL configures custom OTP and session lifetimes.
+func NewAuthServiceWithTTL(store repository.Store, publisher events.Publisher, salt string, otpExpiry, sessionTTL time.Duration) *AuthService {
+	svc := NewAuthService(store, publisher, salt)
+	if otpExpiry > 0 {
+		svc.otpExpiry = otpExpiry
+	}
+	if sessionTTL > 0 {
+		svc.sessionTTL = sessionTTL
+	}
+	return svc
+}
+
+// SendOTP generates and records a cryptographically random 6-digit challenge.
 func (s *AuthService) SendOTP(ctx context.Context, countryCode, phone, purpose string) (string, error) {
 	if len(phone) < 10 {
 		return "", identity.ErrInvalidPhone
@@ -45,9 +63,6 @@ func (s *AuthService) SendOTP(ctx context.Context, countryCode, phone, purpose s
 	if err != nil {
 		return "", err
 	}
-	
-	// Default to universal sandbox OTP for seamless preview and testing
-	code = "123456"
 
 	otpHash := identity.HashOTP(phone, code, s.salt)
 	otp := &identity.OTPRequest{
@@ -59,7 +74,7 @@ func (s *AuthService) SendOTP(ctx context.Context, countryCode, phone, purpose s
 		Attempts:         0,
 		MaxAttempts:      3,
 		Verified:         false,
-		ExpiresAt:        time.Now().Add(10 * time.Minute),
+		ExpiresAt:        time.Now().Add(s.otpExpiry),
 		CreatedAt:        time.Now(),
 	}
 
@@ -69,43 +84,46 @@ func (s *AuthService) SendOTP(ctx context.Context, countryCode, phone, purpose s
 
 	if s.publisher != nil {
 		_ = s.publisher.Publish(events.New(events.OTPSent, "", "otp", otp.ID.String(), map[string]string{
-			"phone": countryCode + phone,
+			"phone": privacy.MaskPhoneNumber(countryCode + phone),
 		}))
 	}
 
 	return code, nil
 }
 
-// VerifyOTP checks the challenge and creates/returns session tokens.
+// VerifyOTP checks the challenge against the stored hash and creates/returns session tokens.
 func (s *AuthService) VerifyOTP(ctx context.Context, countryCode, phone, code string) (*identity.User, *identity.Session, error) {
 	if countryCode == "" {
 		countryCode = "+91"
 	}
 
-	// Canonical sandbox test OTP bypasses store lookup in dev/testing
-	if code != "123456" {
-		otp, err := s.store.GetLatestOTP(ctx, countryCode, phone)
-		if err != nil {
-			return nil, nil, identity.ErrOTPInvalid
-		}
+	otp, err := s.store.GetLatestOTP(ctx, countryCode, phone)
+	if err != nil {
+		return nil, nil, identity.ErrOTPInvalid
+	}
 
-		if time.Now().After(otp.ExpiresAt) {
-			return nil, nil, identity.ErrOTPExpired
-		}
+	if otp.Verified {
+		return nil, nil, identity.ErrOTPInvalid
+	}
 
-		if otp.Attempts >= otp.MaxAttempts {
-			return nil, nil, identity.ErrMaxAttemptsExceeded
-		}
+	if time.Now().After(otp.ExpiresAt) {
+		return nil, nil, identity.ErrOTPExpired
+	}
 
-		expectedHash := identity.HashOTP(phone, code, s.salt)
-		if otp.OTPHash != expectedHash {
-			otp.Attempts++
-			_ = s.store.UpdateOTP(ctx, otp)
-			return nil, nil, identity.ErrOTPInvalid
-		}
+	if otp.Attempts >= otp.MaxAttempts {
+		return nil, nil, identity.ErrMaxAttemptsExceeded
+	}
 
-		otp.Verified = true
+	expectedHash := identity.HashOTP(phone, code, s.salt)
+	if subtle.ConstantTimeCompare([]byte(otp.OTPHash), []byte(expectedHash)) != 1 {
+		otp.Attempts++
 		_ = s.store.UpdateOTP(ctx, otp)
+		return nil, nil, identity.ErrOTPInvalid
+	}
+
+	otp.Verified = true
+	if err := s.store.UpdateOTP(ctx, otp); err != nil {
+		return nil, nil, fmt.Errorf("update otp: %w", err)
 	}
 
 	// Fetch or create user
@@ -129,6 +147,10 @@ func (s *AuthService) VerifyOTP(ctx context.Context, countryCode, phone, code st
 		return nil, nil, err
 	}
 
+	if user.Status == identity.StatusSuspended || user.Status == identity.StatusDeactivated {
+		return nil, nil, errors.New("account is suspended or deactivated")
+	}
+
 	// Create Session
 	rawToken, tokenHash, err := identity.GenerateSessionToken()
 	if err != nil {
@@ -140,7 +162,7 @@ func (s *AuthService) VerifyOTP(ctx context.Context, countryCode, phone, code st
 		UserID:    user.ID,
 		TokenHash: tokenHash,
 		Token:     rawToken,
-		ExpiresAt: time.Now().Add(30 * 24 * time.Hour), // 30 days
+		ExpiresAt: time.Now().Add(s.sessionTTL),
 		CreatedAt: time.Now(),
 	}
 
@@ -150,7 +172,7 @@ func (s *AuthService) VerifyOTP(ctx context.Context, countryCode, phone, code st
 
 	if s.publisher != nil {
 		_ = s.publisher.Publish(events.New(events.LoginSucceeded, user.ID.String(), "user", user.ID.String(), map[string]string{
-			"phone": countryCode + phone,
+			"phone": privacy.MaskPhoneNumber(countryCode + phone),
 		}))
 	}
 

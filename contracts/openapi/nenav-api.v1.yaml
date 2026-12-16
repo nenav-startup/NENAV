@@ -1,66 +1,68 @@
 openapi: 3.1.0
 info:
   title: NENAV Core Marketplace API
-  description: Authoritative OpenAPI contract specification for the NENAV Ecosystem.
-  version: 1.0.0
+  description: Authoritative OpenAPI contract specification aligned with Go Core /api/v1 router.
+  version: 1.1.0
 servers:
-  - url: https://api.nenav.com/v1
+  - url: https://api.nenav.com/api/v1
     description: Production Gateway
-  - url: https://staging-api.nenav.com/v1
+  - url: https://staging-api.nenav.com/api/v1
     description: Staging Gateway
-  - url: http://localhost:8080/v1
+  - url: http://localhost:8080/api/v1
     description: Local Development Environment
 
 tags:
   - name: Authentication
-    description: User, Professional, and Admin Authentication endpoints
+    description: OTP authentication and statutory DPDP account deletion
   - name: Marketplace
-    description: Service discovery, categories, and geosearch
+    description: Professional discovery and profiles
   - name: Bookings
-    description: Booking lifecycle, assignments, and status transitions
+    description: Quote calculation, booking lifecycle, assignments, and additional work
   - name: Payments
-    description: Payment intents, escrow management, and payouts
+    description: Online capture, bilateral cash settlement, and Razorpay webhooks
   - name: Support
-    description: Dispute handling and support desk interactions
+    description: Dispute creation, listing, and admin/support arbitration
+  - name: Privacy
+    description: DPDP Act 2023 consent, DSR, grievances, nominees, and breach ops
+  - name: AdminOps
+    description: RBAC-protected administrative & SRE operations
+  - name: Realtime
+    description: Server-Sent Events (SSE) live channel streaming
 
 paths:
-  /auth/register:
+  /auth/otp/send:
     post:
       tags: [Authentication]
-      summary: Register a new customer or professional
-      operationId: registerUser
+      summary: Generate and send a 6-digit OTP challenge
+      operationId: sendOtp
       requestBody:
         required: true
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/RegisterRequest'
-      responses:
-        '201':
-          description: Registration successful
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/AuthResponse'
-        '400':
-          $ref: '#/components/responses/400BadRequest'
-        '409':
-          $ref: '#/components/responses/409Conflict'
-
-  /auth/login:
-    post:
-      tags: [Authentication]
-      summary: Authenticate user or professional with OTP or password
-      operationId: loginUser
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/LoginRequest'
+              $ref: '#/components/schemas/SendOtpRequest'
       responses:
         '200':
-          description: Login successful
+          description: OTP dispatched
+        '400':
+          $ref: '#/components/responses/400BadRequest'
+        '429':
+          $ref: '#/components/responses/429RateLimited'
+
+  /auth/otp/verify:
+    post:
+      tags: [Authentication]
+      summary: Verify 6-digit OTP and issue session Bearer token
+      operationId: verifyOtp
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VerifyOtpRequest'
+      responses:
+        '200':
+          description: Authentication successful
           content:
             application/json:
               schema:
@@ -68,51 +70,65 @@ paths:
         '401':
           $ref: '#/components/responses/401Unauthorized'
 
-  /services/nearby:
+  /auth/account/delete:
+    post:
+      tags: [Authentication]
+      summary: Statutory DPDP account erasure and session revocation
+      security:
+        - BearerAuth: []
+      operationId: deleteAccount
+      responses:
+        '200':
+          description: Account erased and PII anonymized
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  /profs:
     get:
       tags: [Marketplace]
-      summary: Discover services and available professionals using PostGIS proximity
-      operationId: listNearbyServices
+      summary: List public-safe professional profiles (masked phone and fuzzed GPS)
+      operationId: listProfs
+      responses:
+        '200':
+          description: List of professionals
+
+  /profs/{id}:
+    get:
+      tags: [Marketplace]
+      summary: Get a single public-safe professional profile
+      operationId: getProf
       parameters:
-        - name: latitude
-          in: query
+        - name: id
+          in: path
           required: true
-          schema:
-            type: number
-            format: double
-        - name: longitude
-          in: query
-          required: true
-          schema:
-            type: number
-            format: double
-        - name: radius_km
-          in: query
-          schema:
-            type: number
-            default: 10.0
-        - name: category_id
-          in: query
           schema:
             type: string
             format: uuid
       responses:
         '200':
-          description: List of available professionals and services
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  services:
-                    type: array
-                    items:
-                      $ref: '#/components/schemas/NearbyService'
+          description: Professional profile
+
+  /bookings/quote:
+    post:
+      tags: [Bookings]
+      summary: Compute authoritative server-side itemized quote
+      security:
+        - BearerAuth: []
+      operationId: calculateQuote
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuoteRequest'
+      responses:
+        '200':
+          description: Authoritative quote breakdown
 
   /bookings:
     post:
       tags: [Bookings]
-      summary: Create a booking request
+      summary: Create an authoritative booking record
       security:
         - BearerAuth: []
       operationId: createBooking
@@ -128,16 +144,85 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Booking'
+                $ref: '#/components/schemas/BookingEnvelope'
         '400':
           $ref: '#/components/responses/400BadRequest'
         '401':
           $ref: '#/components/responses/401Unauthorized'
-
-  /bookings/{id}/status:
-    patch:
+    get:
       tags: [Bookings]
-      summary: Update booking status transition (e.g. accept, arrive, complete)
+      summary: List authenticated customer bookings
+      security:
+        - BearerAuth: []
+      operationId: listBookings
+      responses:
+        '200':
+          description: Customer bookings list
+
+  /bookings/{id}:
+    get:
+      tags: [Bookings]
+      summary: Get booking details (customer, assigned prof, or admin only)
+      security:
+        - BearerAuth: []
+      operationId: getBooking
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Booking details
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /bookings/{id}/cancel:
+    post:
+      tags: [Bookings]
+      summary: Cancel booking with ADR-0006 cancellation fee rules
+      security:
+        - BearerAuth: []
+      operationId: cancelBooking
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Booking cancelled
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /bookings/{id}/claim:
+    post:
+      tags: [Bookings]
+      summary: Claim an unassigned booking as a verified, available professional
+      security:
+        - BearerAuth: []
+      operationId: claimBooking
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Booking claimed
+        '409':
+          $ref: '#/components/responses/409Conflict'
+
+  /bookings/{id}/en-route:
+    post:
+      tags: [Bookings]
+      summary: Transition booking to en_route (assigned prof or admin)
       security:
         - BearerAuth: []
       parameters:
@@ -147,163 +232,392 @@ paths:
           schema:
             type: string
             format: uuid
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [status]
-              properties:
-                status:
-                  type: string
-                  enum: [CONFIRMED, IN_PROGRESS, COMPLETED, CANCELLED]
       responses:
         '200':
           description: Status updated
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Booking'
+
+  /bookings/{id}/arrived:
+    post:
+      tags: [Bookings]
+      summary: Transition booking to arrived (assigned prof or admin)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Status updated
+
+  /bookings/{id}/checkin:
+    post:
+      tags: [Bookings]
+      summary: Mutual 4-digit OTP check-in to transition booking to in_progress
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Checked in
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  /bookings/{id}/complete:
+    post:
+      tags: [Bookings]
+      summary: Complete job and compute graduated worker payout
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Job completed
+
+  /payments/online-confirm:
+    post:
+      tags: [Payments]
+      summary: Confirm online Razorpay payment signature
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Payment captured
+
+  /payments/cash-confirm:
+    post:
+      tags: [Payments]
+      summary: Record bilateral cash confirmation derived from authenticated caller role
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Cash confirmation recorded
+
+  /payments/webhook:
+    post:
+      tags: [Payments]
+      summary: Signed Razorpay webhook receiver (X-Razorpay-Signature HMAC-SHA256)
+      responses:
+        '200':
+          description: Webhook processed
+        '401':
+          $ref: '#/components/responses/401Unauthorized'
+
+  /disputes:
+    post:
+      tags: [Support]
+      summary: Open a booking dispute (booking participant or admin)
+      security:
+        - BearerAuth: []
+      responses:
+        '201':
+          description: Dispute created
+    get:
+      tags: [Support]
+      summary: List disputes scoped to caller (or all for admin/support)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Disputes list
+
+  /disputes/{id}/resolve:
+    post:
+      tags: [Support]
+      summary: Resolve dispute (FULL_REFUND, FULL_RELEASE, PARTIAL_SPLIT; admin/support only)
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: Dispute resolved
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /admin/metrics:
+    get:
+      tags: [AdminOps]
+      summary: Marketplace KPIs (admin/support role required)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Metrics summary
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /admin/bookings:
+    get:
+      tags: [AdminOps]
+      summary: List all platform bookings (admin/support role required)
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Bookings list
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /admin/payouts:
+    get:
+      tags: [AdminOps]
+      summary: List scheduled, frozen, and settled worker payouts
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Payouts list
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /admin/payouts/run-settlement:
+    post:
+      tags: [AdminOps]
+      summary: Execute T+1 worker payout settlement sweep
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Settlement sweep summary
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /admin/audit-logs:
+    get:
+      tags: [AdminOps]
+      summary: List append-only security and operations audit logs
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Audit log records
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /profs/me:
+    get:
+      tags: [Professionals]
+      summary: Get authenticated professional profile and ledger balance
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Professional profile and balance
+
+  /profs/me/availability:
+    put:
+      tags: [Professionals]
+      summary: Toggle verified professional online/offline availability
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Updated professional availability
+        '403':
+          $ref: '#/components/responses/403Forbidden'
+
+  /profs/me/payouts:
+    get:
+      tags: [Professionals]
+      summary: List professional payouts and ledger entries
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Worker ledger and payouts
+
+  /bookings/available:
+    get:
+      tags: [Bookings]
+      summary: List claimable searching jobs matching verified professional trade
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Available jobs
+
+  /workpasses:
+    post:
+      tags: [WorkPass]
+      summary: Activate weekly or monthly WorkPass subscription
+      security:
+        - BearerAuth: []
+      responses:
+        '201':
+          description: WorkPass activated
+    get:
+      tags: [WorkPass]
+      summary: List caller WorkPass subscriptions
+      security:
+        - BearerAuth: []
+      responses:
+        '200':
+          description: WorkPass list
+
+  /workpasses/{id}/cancel:
+    post:
+      tags: [WorkPass]
+      summary: Cancel caller-owned WorkPass subscription
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+      responses:
+        '200':
+          description: WorkPass cancelled
+
+  /realtime/stream:
+    get:
+      tags: [Realtime]
+      summary: Role-authorized SSE event stream
+      security:
+        - BearerAuth: []
+      parameters:
+        - name: channel
+          in: query
+          schema:
+            type: string
+      responses:
+        '200':
+          description: text/event-stream
+        '403':
+          $ref: '#/components/responses/403Forbidden'
 
 components:
   securitySchemes:
     BearerAuth:
       type: http
       scheme: bearer
-      bearerFormat: JWT
+      bearerFormat: opaque
 
   schemas:
-    RegisterRequest:
+    SendOtpRequest:
       type: object
-      required: [phone_number, role, full_name]
+      required: [phone]
       properties:
-        phone_number:
+        phone:
           type: string
-          example: "+919876543210"
-        role:
+          example: "9849011223"
+        country_code:
           type: string
-          enum: [customer, professional]
-        full_name:
+          default: "+91"
+        purpose:
           type: string
-          example: "Alex Sharma"
+          default: "login"
 
-    LoginRequest:
+    VerifyOtpRequest:
       type: object
-      required: [phone_number, otp]
+      required: [phone, code]
       properties:
-        phone_number:
+        phone:
           type: string
-        otp:
+        country_code:
           type: string
-          example: "123456"
+          default: "+91"
+        code:
+          type: string
 
     AuthResponse:
       type: object
-      required: [access_token, token_type, expires_in, user]
       properties:
-        access_token:
+        data:
+          type: object
+          properties:
+            token:
+              type: string
+            expires_at:
+              type: string
+              format: date-time
+            user:
+              type: object
+
+    QuoteRequest:
+      type: object
+      required: [hours, worker_count]
+      properties:
+        trade_id:
           type: string
-        token_type:
+        trade_code:
           type: string
-          example: "Bearer"
-        expires_in:
+        duration_type:
+          type: string
+        hours:
           type: integer
-          example: 3600
-        user:
-          $ref: '#/components/schemas/UserProfile'
-
-    UserProfile:
-      type: object
-      required: [id, phone_number, role, full_name]
-      properties:
-        id:
-          type: string
-          format: uuid
-        phone_number:
-          type: string
-        role:
-          type: string
-        full_name:
-          type: string
-
-    NearbyService:
-      type: object
-      required: [id, title, category, professional_name, distance_meters, rating]
-      properties:
-        id:
-          type: string
-          format: uuid
-        title:
-          type: string
-        category:
-          type: string
-        professional_name:
-          type: string
-        distance_meters:
-          type: number
-        rating:
-          type: number
+        worker_count:
+          type: integer
 
     CreateBookingRequest:
       type: object
-      required: [service_id, scheduled_at, latitude, longitude, address]
+      required: [hours, worker_count, payment_method]
       properties:
-        service_id:
+        trade_id:
           type: string
-          format: uuid
-        scheduled_at:
+        trade_code:
           type: string
-          format: date-time
-        latitude:
-          type: number
-        longitude:
-          type: number
-        address:
+        trade_name:
+          type: string
+        scheduled_date:
+          type: string
+        time_slot:
+          type: string
+        duration_type:
+          type: string
+        hours:
+          type: integer
+        worker_count:
+          type: integer
+        address_line:
+          type: string
+        job_description:
+          type: string
+        payment_method:
           type: string
 
-    Booking:
+    BookingEnvelope:
       type: object
-      required: [id, customer_id, service_id, status, total_amount, created_at]
       properties:
-        id:
-          type: string
-          format: uuid
-        customer_id:
-          type: string
-          format: uuid
-        professional_id:
-          type: string
-          format: uuid
-        service_id:
-          type: string
-          format: uuid
-        status:
-          type: string
-          enum: [REQUESTED, CONFIRMED, IN_PROGRESS, COMPLETED, CANCELLED]
-        total_amount:
-          type: number
-        currency:
-          type: string
-          default: "INR"
-        created_at:
-          type: string
-          format: date-time
+        data:
+          type: object
 
     ErrorResponse:
       type: object
-      required: [error_code, message]
+      required: [error]
       properties:
-        error_code:
-          type: string
-          example: "ERR_UNAUTHORIZED"
-        message:
-          type: string
-          example: "Authentication token is invalid or expired."
-        details:
-          type: array
-          items:
-            type: string
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
 
   responses:
     400BadRequest:
@@ -318,8 +632,20 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/ErrorResponse'
+    403Forbidden:
+      description: Insufficient permissions
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
     409Conflict:
       description: Resource conflict
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    429RateLimited:
+      description: Rate limit exceeded
       content:
         application/json:
           schema:

@@ -1,0 +1,25 @@
+services:
+  algorithms:
+    build:
+      context: ../../services/algorithms
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    expose:
+      - "8090"
+
+  backend:
+    build:
+      context: ../..
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env.staging
+    depends_on:
+      - algorithms
+    ports:
+      - "8080:8080"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/ready"]
+      interval: 15s
+      timeout: 5s
+      retries: 5

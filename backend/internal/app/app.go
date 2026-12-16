@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/nenav/nenav/backend/internal/config"
+	"github.com/nenav/nenav/backend/internal/jobs"
 	"github.com/nenav/nenav/backend/internal/observability"
 	"github.com/nenav/nenav/backend/internal/platform/cache"
 	"github.com/nenav/nenav/backend/internal/platform/migrate"
@@ -68,6 +69,7 @@ func Run(migrateUp, migrateDown, validateMigrations bool) error {
 	} else {
 		defer pgDB.Close()
 		db = pgDB
+		store = pgDB
 	}
 
 	// --- Migration commands ---
@@ -92,22 +94,49 @@ func Run(migrateUp, migrateDown, validateMigrations bool) error {
 		redisCache = rCache
 	}
 
+	// --- Background workers & shutdown context ---
+	workerCtx, cancelWorkers := context.WithCancel(context.Background())
+	defer cancelWorkers()
+
+	retentionWorker := jobs.NewRetentionWorker(store, logger)
+	payoutWorker := jobs.NewPayoutWorker(store, logger)
+	go func() {
+		ticker := time.NewTicker(15 * time.Minute)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-ticker.C:
+				if _, sweepErr := retentionWorker.RunSweep(workerCtx); sweepErr != nil {
+					logger.Error("retention_worker_sweep_failed", "error", sweepErr.Error())
+				}
+				if _, payoutErr := payoutWorker.RunSettlementSweep(workerCtx); payoutErr != nil {
+					logger.Error("payout_worker_sweep_failed", "error", payoutErr.Error())
+				}
+			}
+		}
+	}()
+
 	// --- HTTP Router ---
 	routerHandler := router.New(router.Deps{
-		Config: cfg,
-		Logger: logger,
-		DB:     db,
-		Cache:  redisCache,
-		Store:  store,
+		Config:      cfg,
+		Logger:      logger,
+		DB:          db,
+		Cache:       redisCache,
+		Store:       store,
+		ShutdownCtx: workerCtx,
 	})
 
 	// --- HTTP Server ---
 	server := &http.Server{
-		Addr:         ":" + cfg.App.Port,
-		Handler:      routerHandler,
-		ReadTimeout:  15 * time.Second,
-		WriteTimeout: 30 * time.Second,
-		IdleTimeout:  60 * time.Second,
+		Addr:              ":" + cfg.App.Port,
+		Handler:           routerHandler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       60 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	// --- Start server in goroutine ---
@@ -131,6 +160,7 @@ func Run(migrateUp, migrateDown, validateMigrations bool) error {
 	}
 
 	// --- Graceful shutdown ---
+	cancelWorkers()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), cfg.App.ShutdownTimeout)
 	defer cancel()
 
